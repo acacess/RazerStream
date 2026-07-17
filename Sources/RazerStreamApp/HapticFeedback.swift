@@ -31,7 +31,7 @@ enum HapticFeedback {
     /// touch), not on release or rotation, so it reads as a discrete tap
     /// confirmation rather than constant buzzing.
     static func trigger(on device: RazerStreamDevice?) {
-        guard isEnabled, let device else { return }
+        guard isEnabled, let device, device.model.capabilities.contains(.haptics) else { return }
         try? device.send(.vibrate(pattern))
     }
 }

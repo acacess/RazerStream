@@ -86,7 +86,7 @@ struct ContentView: View {
                     Label("Test Device", systemImage: "wand.and.rays")
                 }
                 .disabled(!deviceManager.connected)
-                .help("Run the LED sweep self-test")
+                .help("Run the device self-test")
 
                 Button {
                     deviceManager.pushCurrentPage()
@@ -308,10 +308,16 @@ extension ContentView {
 
     private var deviceMirror: some View {
         let page = store.resolvedCurrentPage
-        return HStack(spacing: Self.knobGutter) {
-            knobColumn(indices: [0, 1, 2], page: page)
-            tileGrid(page: page)
-            knobColumn(indices: [3, 4, 5], page: page)
+        return Group {
+            if store.activeProfile.deviceModel.capabilities.contains(.knobs) {
+                HStack(spacing: Self.knobGutter) {
+                    knobColumn(indices: [0, 1, 2], page: page)
+                    tileGrid(page: page)
+                    knobColumn(indices: [3, 4, 5], page: page)
+                }
+            } else {
+                tileGrid(page: page)
+            }
         }
     }
 
@@ -332,19 +338,24 @@ extension ContentView {
     private var deviceUnit: some View {
         VStack(spacing: 20) {
             deviceMirror
-            physicalButtonRow
+            if store.activeProfile.deviceModel.physicalButtonCount > 0 {
+                physicalButtonRow
+            }
         }
         .fixedSize()
     }
 
     private func tileGrid(page: Page) -> some View {
-        let cols = RazerStreamController.buttonColumns
+        let model = store.activeProfile.deviceModel
+        let cols = model.keyColumns
         return VStack(spacing: 8) {
-            ForEach(0..<RazerStreamController.buttonRows, id: \.self) { row in
+            ForEach(0..<model.keyRows, id: \.self) { row in
                 HStack(spacing: 8) {
                     ForEach(0..<cols, id: \.self) { col in
                         let idx = row * cols + col
-                        tileView(page.tiles[idx], index: idx)
+                        if page.tiles.indices.contains(idx) {
+                            tileView(page.tiles[idx], index: idx)
+                        }
                     }
                 }
             }

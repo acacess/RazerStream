@@ -12,8 +12,7 @@ enum TileRenderer {
     /// A vivid 90x90 test tile; per-index it draws gradients, crosshairs,
     /// corner markers, and the tile number so orientation, color depth, and
     /// edge alignment are all verifiable at a glance.
-    static func renderTestTile(index: Int) -> Data {
-        let size = RazerStreamController.buttonSize
+    static func renderTestTile(index: Int, size: Int = RazerStreamController.buttonSize) -> Data {
         guard let ctx = makeContext(width: size, height: size) else {
             return Data(count: size * size * 2)
         }
@@ -21,7 +20,7 @@ enum TileRenderer {
 
         // Background; each tile a different vivid hue so a wrong-position push
         // is obvious
-        let hue = CGFloat(index) / 12.0
+        let hue = CGFloat(index % 15) / 15.0
         ctx.setFillColor(NSColor(hue: hue, saturation: 0.85, brightness: 0.9, alpha: 1).cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: s, height: s))
 
@@ -89,8 +88,8 @@ enum TileRenderer {
 
     // MARK: - Tiles (90×90)
 
-    static func render(_ tile: TileConfig, toggledOn: Bool = false) -> Data {
-        let size = RazerStreamController.buttonSize
+    static func render(_ tile: TileConfig, toggledOn: Bool = false,
+                       size: Int = RazerStreamController.buttonSize) -> Data {
         guard let ctx = makeContext(width: size, height: size) else {
             return Data(count: size * size * 2)
         }

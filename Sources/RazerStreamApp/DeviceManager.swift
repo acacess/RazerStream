@@ -11,6 +11,7 @@ final class DeviceManager: ObservableObject {
     @Published var firmware: String = "—"
     @Published var serial: String = "—"
     @Published var lastEvent: String = "—"
+    @Published var model: DeviceModel?
 
     private var device: RazerStreamDevice?
     private var eventTask: Task<Void, Never>?
@@ -68,6 +69,7 @@ final class DeviceManager: ObservableObject {
         device?.close()
         device = nil
         connected = false
+        model = nil
     }
 
     // MARK: - Idle dimming
@@ -139,6 +141,7 @@ final class DeviceManager: ObservableObject {
                     do {
                         let (dev, events) = try RazerStreamDevice.connect()
                         self.device = dev
+                        self.model = dev.model
                         self.pump(events)
                     } catch {
                         // Device not present yet — retry quietly
@@ -161,6 +164,7 @@ final class DeviceManager: ObservableObject {
             self.connected = false
             self.device?.close()
             self.device = nil
+            self.model = nil
             self.pushTask?.cancel()
         }
     }
@@ -174,6 +178,7 @@ final class DeviceManager: ObservableObject {
 
         switch event {
         case .connected:
+            if let model = device?.model { store.activateProfile(for: model) }
             connected = true
             pushCurrentPage(choreography: true)
 
@@ -182,6 +187,7 @@ final class DeviceManager: ObservableObject {
             pushTask?.cancel()
             device?.close()
             device = nil
+            model = nil
             // Runtime state is per-session; clear so a reconnect starts fresh
             toggleStates.removeAll()
             activeTouches.removeAll()
@@ -192,12 +198,17 @@ final class DeviceManager: ObservableObject {
         case .firmwareVersion(let v): firmware = v
         case .serialNumber(let s):    serial = s
 
+        case .keyPress(let index, let pressed):
+            noteInput()
+            guard page.tiles.indices.contains(index) else { return }
+            handleTilePressRelease(index: index, pressed: pressed, page: page)
+
         case .buttonPress(let id, let pressed):
             // Device enumerates knob presses first: IDs 1–3 left knobs
             // top→bottom, 4–6 right knobs top→bottom, then 7–14 are the
             // eight physical buttons left→right. (Verified on hardware.)
             noteInput()
-            if pressed { HapticFeedback.trigger(on: device) }
+            if pressed, device?.model.capabilities.contains(.haptics) == true { HapticFeedback.trigger(on: device) }
             if id >= 1 && id <= 6 {
                 if pressed { run(page.knobs[id - 1].press) }
             } else if id >= 7 && id <= 14 {
@@ -222,10 +233,11 @@ final class DeviceManager: ObservableObject {
             // Only fire on the first event of this touch (device streams
             // touchStart repeatedly while a finger moves)
             guard activeTouches[touchID] == nil else { return }
-            let col = (x - RazerStreamController.centerXOffset) / RazerStreamController.buttonSize
-            let row = y / RazerStreamController.buttonSize
-            let cols = RazerStreamController.buttonColumns
-            guard col >= 0, col < cols, row >= 0, row < RazerStreamController.buttonRows else { return }
+            guard let model = device?.model, model.capabilities.contains(.touch) else { return }
+            let col = (x - model.centerXOffset) / model.keySize
+            let row = y / model.keySize
+            let cols = model.keyColumns
+            guard col >= 0, col < cols, row >= 0, row < model.keyRows else { return }
             let idx = row * cols + col
             activeTouches[touchID] = idx
             HapticFeedback.trigger(on: device)
@@ -249,6 +261,15 @@ final class DeviceManager: ObservableObject {
 
         default:
             break
+        }
+    }
+
+    private func handleTilePressRelease(index: Int, pressed: Bool, page: Page) {
+        if pressed {
+            if device?.model.capabilities.contains(.haptics) == true { HapticFeedback.trigger(on: device) }
+            handleTilePress(index: index, page: page)
+        } else {
+            handleTileRelease(index: index, page: page)
         }
     }
 
@@ -324,11 +345,12 @@ final class DeviceManager: ObservableObject {
     /// Redraw a single tile (used when a toggle flips state).
     private func pushTile(_ index: Int) {
         guard let device, let store else { return }
+        guard store.currentPage.tiles.indices.contains(index) else { return }
         let tile = store.currentPage.tiles[index]
         let isOn = toggleStates[toggleKey(tile: index)] ?? false
         try? device.send(.setButtonImage(
             button: index,
-            rgb565: TileRenderer.render(tile, toggledOn: isOn)
+            rgb565: TileRenderer.render(tile, toggledOn: isOn, size: device.model.keySize)
         ))
     }
 
@@ -362,6 +384,11 @@ final class DeviceManager: ObservableObject {
     /// an LED cascade as a hardware self-test.
     func pushCurrentPage(choreography: Bool = false) {
         guard let device, let store else { return }
+        guard store.activeProfile.deviceModel == device.model else {
+            store.activateProfile(for: device.model)
+            pushCurrentPage(choreography: choreography)
+            return
+        }
         let profile = store.activeProfile
         let page = store.resolvedCurrentPage
 
@@ -388,12 +415,15 @@ final class DeviceManager: ObservableObject {
             for (i, tile) in page.tiles.enumerated() {
                 if Task.isCancelled { return }
                 let isOn = toggleStates[toggleKey(tile: i)] ?? false
-                try? device.send(.setButtonImage(button: i, rgb565: TileRenderer.render(tile, toggledOn: isOn)))
+                try? device.send(.setButtonImage(
+                    button: i,
+                    rgb565: TileRenderer.render(tile, toggledOn: isOn, size: device.model.keySize)
+                ))
                 try? await Task.sleep(for: .milliseconds(60))
             }
 
             // Knob zones; 0 to 2 left strip (x=0), 3 to 5 right strip (x=420)
-            for (i, knob) in page.knobs.enumerated() {
+            for (i, knob) in page.knobs.enumerated() where device.model.capabilities.contains(.knobs) {
                 if Task.isCancelled { return }
                 let x = i < 3 ? 0 : RazerStreamController.centerXOffset + RazerStreamController.centerWidth
                 let y = (i % 3) * 90
@@ -406,7 +436,8 @@ final class DeviceManager: ObservableObject {
 
             // Physical button LEDs (device IDs 7 to 14). Index 0 / ID 7 is the
             // status light; the device manages it, never write it.
-            for (i, button) in page.buttons.enumerated() where i > 0 {
+            for (i, button) in page.buttons.enumerated()
+            where i > 0 && device.model.capabilities.contains(.buttonLEDs) {
                 if Task.isCancelled { return }
                 let (r, g, b) = Self.rgb(fromHex: button.ledHex)
                 try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
@@ -438,6 +469,7 @@ final class DeviceManager: ObservableObject {
     /// it works regardless of the enabled toggle (the Test button is itself
     /// gated on that toggle in the UI).
     func testHaptic(_ pattern: Haptic) {
+        guard device?.model.capabilities.contains(.haptics) == true else { return }
         try? device?.send(.vibrate(pattern))
     }
 
@@ -456,7 +488,10 @@ final class DeviceManager: ObservableObject {
             // enough that you can watch each tile land in turn
             for i in 0..<page.tiles.count {
                 if Task.isCancelled { return }
-                try? device.send(.setButtonImage(button: i, rgb565: TileRenderer.renderTestTile(index: i)))
+                try? device.send(.setButtonImage(
+                    button: i,
+                    rgb565: TileRenderer.renderTestTile(index: i, size: device.model.keySize)
+                ))
                 try? await Task.sleep(for: .milliseconds(90))
             }
             // Test cards on the six knob strips
@@ -481,6 +516,7 @@ final class DeviceManager: ObservableObject {
     }
 
     private func runLEDCascade(device: RazerStreamDevice, page: Page) async {
+        guard device.model.capabilities.contains(.buttonLEDs) else { return }
         let wave: [(UInt8, UInt8, UInt8)] = [
             (255, 40, 40), (255, 150, 30), (240, 230, 40), (60, 210, 90),
             (50, 190, 220), (60, 90, 240), (170, 70, 230),

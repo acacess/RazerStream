@@ -43,7 +43,9 @@ struct SettingsView: View {
         TabView {
             general.tabItem { Label("General", systemImage: "gearshape") }
             device.tabItem { Label("Device", systemImage: "rectangle.grid.3x2") }
-            haptics.tabItem { Label("Haptics", systemImage: "waveform") }
+            if store.activeProfile.deviceModel.capabilities.contains(.haptics) {
+                haptics.tabItem { Label("Haptics", systemImage: "waveform") }
+            }
             apps.tabItem { Label("Apps", systemImage: "square.stack.3d.up") }
             icons.tabItem { Label("Icons", systemImage: "photo.on.rectangle.angled") }
             history.tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
@@ -111,7 +113,8 @@ struct SettingsView: View {
                 }
             }
 
-            Section {
+            if store.activeProfile.deviceModel.capabilities.contains(.knobs) {
+                Section {
                 Picker("Turning right (clockwise)", selection: $clockwiseIncreases) {
                     Text("Increases").tag(true)
                     Text("Decreases").tag(false)
@@ -121,10 +124,11 @@ struct SettingsView: View {
                     store.reapplyKnobDirection()
                     deviceManager.pushCurrentPage()
                 }
-            } footer: {
+                } footer: {
                 Text("Applies to every knob set to Volume or Brightness rotation, on every page and profile.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                }
             }
 
             Section {
@@ -149,7 +153,9 @@ struct SettingsView: View {
                 Button {
                     deviceManager.testDevice()
                 } label: {
-                    Label("Test Device (LED sweep)", systemImage: "wand.and.rays")
+                    Label(store.activeProfile.deviceModel.capabilities.contains(.buttonLEDs)
+                          ? "Test Device (LED sweep)" : "Test Device (key sweep)",
+                          systemImage: "wand.and.rays")
                 }
                 .disabled(!deviceManager.connected)
             }
