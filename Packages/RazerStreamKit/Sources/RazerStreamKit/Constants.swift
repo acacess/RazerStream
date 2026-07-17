@@ -4,6 +4,64 @@ import Foundation
 
 // MARK: - Device Identity
 
+public struct DeviceCapabilities: OptionSet, Sendable, Codable {
+    public let rawValue: UInt8
+
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+    public static let touch = DeviceCapabilities(rawValue: 1 << 0)
+    public static let knobs = DeviceCapabilities(rawValue: 1 << 1)
+    public static let buttonLEDs = DeviceCapabilities(rawValue: 1 << 2)
+    public static let haptics = DeviceCapabilities(rawValue: 1 << 3)
+}
+
+public enum DeviceModel: String, CaseIterable, Codable, Sendable {
+    case streamController
+    case streamControllerX
+
+    public var vendorID: UInt16 { RazerStreamController.vendorID }
+    public var productID: UInt16 {
+        switch self {
+        case .streamController: RazerStreamController.productID
+        case .streamControllerX: RazerStreamController.productIDX
+        }
+    }
+    public var displayWidth: Int { 480 }
+    public var displayHeight: Int { self == .streamControllerX ? 288 : 270 }
+    public var centerXOffset: Int { self == .streamControllerX ? 0 : 60 }
+    public var centerWidth: Int { self == .streamControllerX ? 480 : 360 }
+    public var keySize: Int { self == .streamControllerX ? 96 : 90 }
+    public var keyColumns: Int { self == .streamControllerX ? 5 : 4 }
+    public var keyRows: Int { 3 }
+    public var keyCount: Int { keyColumns * keyRows }
+    public var knobCount: Int { self == .streamControllerX ? 0 : 6 }
+    public var physicalButtonCount: Int { self == .streamControllerX ? 0 : 8 }
+    public var displayID: [UInt8] { RazerStreamController.displayID }
+    public var capabilities: DeviceCapabilities {
+        switch self {
+        case .streamController: [.touch, .knobs, .buttonLEDs, .haptics]
+        case .streamControllerX: []
+        }
+    }
+
+    public static func from(vendorID: UInt16, productID: UInt16) -> DeviceModel? {
+        guard vendorID == RazerStreamController.vendorID else { return nil }
+        if productID == RazerStreamController.productID { return .streamController }
+        if productID == RazerStreamController.productIDX { return .streamControllerX }
+        return nil
+    }
+}
+
+public struct DiscoveredDevice: Sendable, Equatable {
+    public let path: String
+    public let model: DeviceModel
+
+    public init(path: String, model: DeviceModel) {
+        self.path = path
+        self.model = model
+    }
+}
+
 public enum RazerStreamController {
     public static let vendorID: UInt16 = 0x1532
     public static let productID: UInt16 = 0x0D06      // original (8 btns + touch + 6 knobs)

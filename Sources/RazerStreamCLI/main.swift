@@ -70,13 +70,13 @@ func runMonitor() {
 func runList() {
     print("Scanning for Razer Stream Controllers...")
     do {
-        let paths = try SerialTransport.listDevices()
-        if paths.isEmpty {
+        let devices = try SerialTransport.discoverDevices()
+        if devices.isEmpty {
             print("No devices found. Check USB connection and permissions.")
         } else {
-            print("Found \(paths.count) device(s):")
-            for path in paths {
-                print("  \(path)")
+            print("Found \(devices.count) device(s):")
+            for device in devices {
+                print("  \(device.model.rawValue): \(device.path)")
             }
         }
     } catch {
@@ -108,7 +108,7 @@ func runBrightness(args: [String]) {
 }
 
 func runTestPattern() {
-    // Eight distinct colors, one per button zone, as RGB565
+    // Distinct colors, one per LCD key zone, as RGB565
     let colors: [(name: String, r: UInt8, g: UInt8, b: UInt8)] = [
         ("red",     255, 0,   0),
         ("orange",  255, 140, 0),
@@ -136,8 +136,10 @@ func runTestPattern() {
         try device.send(.setBrightness(10))
         Thread.sleep(forTimeInterval: 0.2)
 
-        let px = RazerStreamController.buttonSize * RazerStreamController.buttonSize
-        for (i, c) in colors.enumerated() {
+        let size = device.model.keySize
+        let px = size * size
+        for i in 0..<device.model.keyCount {
+            let c = colors[i % colors.count]
             let (lo, hi) = rgb565(c.r, c.g, c.b)
             var buf = Data(capacity: px * 2)
             for _ in 0..<px { buf.append(lo); buf.append(hi) }
@@ -146,8 +148,8 @@ func runTestPattern() {
             Thread.sleep(forTimeInterval: 0.1)
         }
 
-        print("Test pattern sent — holding session open for 60s so it stays visible.")
-        Thread.sleep(forTimeInterval: 60)
+        print("Test pattern sent for \(device.model.rawValue).")
+        Thread.sleep(forTimeInterval: 1)
         device.close()
         exit(0)
     } catch {
@@ -163,8 +165,12 @@ func runVersion() {
         Task {
             for await event in events {
                 switch event {
-                case .firmwareVersion, .serialNumber:
+                case .firmwareVersion:
                     print(event)
+                case .serialNumber:
+                    print(event)
+                    sema.signal()
+                    return
                 case .error:
                     print(event)
                     sema.signal()
@@ -172,15 +178,13 @@ func runVersion() {
                 default:
                     break
                 }
-                // Exit after we have both version and serial
-                if case .serialNumber = event { sema.signal() }
             }
         }
-        // Timeout after 3s in case device doesn't respond
         if sema.wait(timeout: .now() + 3) == .timedOut {
             print("Timed out waiting for version info.")
         }
         device.close()
+        exit(0)
     } catch {
         print("Error: \(error)")
         exit(1)

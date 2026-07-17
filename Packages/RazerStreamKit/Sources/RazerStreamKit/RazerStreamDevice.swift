@@ -9,6 +9,7 @@ public final class RazerStreamDevice: @unchecked Sendable {
     // MARK: - Public properties
 
     public let transport: SerialTransport
+    public let model: DeviceModel
 
     // MARK: - Private state
 
@@ -31,15 +32,23 @@ public final class RazerStreamDevice: @unchecked Sendable {
 
     // MARK: - Init
 
-    public init(transport: SerialTransport) {
+    public init(transport: SerialTransport, model: DeviceModel = .streamController) {
         self.transport = transport
+        self.model = model
     }
 
     /// Convenience: auto-discover and connect.
-    public static func connect() throws -> (RazerStreamDevice, AsyncStream<DeviceEvent>) {
-        let path = try SerialTransport.findDevice()
-        let transport = SerialTransport(devicePath: path)
-        let device = RazerStreamDevice(transport: transport)
+    public static func connect(model requestedModel: DeviceModel? = nil) throws -> (RazerStreamDevice, AsyncStream<DeviceEvent>) {
+        let discovered: DiscoveredDevice
+        if let requestedModel {
+            discovered = DiscoveredDevice(path: try SerialTransport.findDevice(model: requestedModel), model: requestedModel)
+        } else if let first = try SerialTransport.discoverDevices().first {
+            discovered = first
+        } else {
+            throw TransportError.deviceNotFound("No supported Razer Stream Controller found")
+        }
+        let transport = SerialTransport(devicePath: discovered.path)
+        let device = RazerStreamDevice(transport: transport, model: discovered.model)
         let stream = try device.open()
         return (device, stream)
     }
@@ -96,7 +105,7 @@ public final class RazerStreamDevice: @unchecked Sendable {
     // MARK: - Send commands
 
     public func send(_ command: DeviceCommand) throws {
-        let (cmd, payload) = command.encode()
+        let (cmd, payload) = try command.encode(for: model)
         let id = nextTxID()
 
         var message = Data(capacity: 3 + payload.count)
@@ -192,7 +201,12 @@ public final class RazerStreamDevice: @unchecked Sendable {
         guard body.count >= 2 else { return }
         let buttonID = Int(body[0])
         let pressed = body[1] == 0x00
-        emit(.buttonPress(id: buttonID, pressed: pressed))
+        if model == .streamControllerX,
+           let event = DeviceEvent.streamControllerXKeyEvent(rawButtonID: buttonID, pressed: pressed) {
+            emit(event)
+        } else {
+            emit(.buttonPress(id: buttonID, pressed: pressed))
+        }
     }
 
     private func parseKnob(_ body: Data) {
@@ -232,7 +246,7 @@ public final class RazerStreamDevice: @unchecked Sendable {
     private func sendDraw() throws {
         let id = nextTxID()
         // DRAW takes the 2-byte display ID as payload to refresh the screen
-        let message = Data([0x05, Command.draw.rawValue, id] + RazerStreamController.displayID)
+        let message = Data([0x05, Command.draw.rawValue, id] + model.displayID)
         let frame = WSFrameCodec.encode(message)
         try transport.write(frame)
     }
@@ -247,5 +261,10 @@ public final class RazerStreamDevice: @unchecked Sendable {
             txID = txID == 255 ? 1 : txID + 1
             return id
         }
+    }
+
+    public static func streamControllerXKeyIndex(forRawButtonID id: Int) -> Int? {
+        guard (0x1B...0x29).contains(id) else { return nil }
+        return id - 0x1B
     }
 }

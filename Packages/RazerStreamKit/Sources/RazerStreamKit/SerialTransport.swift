@@ -50,17 +50,24 @@ public final class SerialTransport {
         )
     }
 
-    /// Returns all connected /dev/cu.* paths that match any Razer Stream Controller PID.
-    public static func listDevices() throws -> [String] {
-        var paths: [String] = []
-        let pids: [UInt16] = [RazerStreamController.productID, RazerStreamController.productIDX]
-
-        for pid in pids {
-            if let path = try? findDevice(vendorID: RazerStreamController.vendorID, productID: pid) {
-                paths.append(path)
+    /// Returns every supported Razer controller with its concrete model.
+    public static func discoverDevices() throws -> [DiscoveredDevice] {
+        var devices: [DiscoveredDevice] = []
+        for model in DeviceModel.allCases {
+            if let path = try? findDevice(vendorID: model.vendorID, productID: model.productID) {
+                devices.append(DiscoveredDevice(path: path, model: model))
             }
         }
-        return paths
+        return devices
+    }
+
+    public static func findDevice(model: DeviceModel) throws -> String {
+        try findDevice(vendorID: model.vendorID, productID: model.productID)
+    }
+
+    /// Returns all connected /dev/cu.* paths that match any Razer Stream Controller PID.
+    public static func listDevices() throws -> [String] {
+        try discoverDevices().map(\.path)
     }
 
     // MARK: - Open / Close
