@@ -7,7 +7,7 @@ so nobody has to bleed for them again.
 
 ## Identity and transport
 
-- USB vendor 0x1532, product 0x0D06 (the Stream Controller X is 0x0D09).
+- USB vendor 0x1532, product 0x0D06; the Stream Controller X is 0x0D09.
 - The device presents as a USB CDC serial port, e.g. `/dev/cu.usbmodemXXXX`.
 - Serial config: 9600 baud, 8 data bits, no parity, 1 stop bit (8N1), no flow
   control. Raw mode. Notably one stop bit, not two as some notes claim.
@@ -93,6 +93,14 @@ nothing renders.
 Tiles are 90x90. Tile n sits at x = 60 + (n % 4) * 90, y = (n / 4) * 90.
 Knob strips are 60x90; left strip x 0, right strip x 420, stacked by row.
 
+### Stream Controller X layout
+
+The X shares the serial, WebSocket, command, brightness, and framebuffer
+protocol. Its single center display is 480x288 with display id 0x004D. It has
+fifteen 96x96 LCD keys in a 5x3 grid: key n sits at x = (n % 5) * 96,
+y = (n / 5) * 96. It has no knobs, separate button LEDs, haptics, touchscreen,
+or touch gestures.
+
 ## Events (device to host)
 
 Same message shape; byte 1 is the event type.
@@ -111,6 +119,10 @@ The device enumerates knob presses first, then physical buttons:
 - ids 1..3 are the left knobs, top to bottom
 - ids 4..6 are the right knobs, top to bottom
 - ids 7..14 are the eight physical buttons, left to right
+
+On the Stream Controller X, physical LCD key events use ids 0x1B through
+0x29, mapped in order to key indices 0 through 14. Press remains state 0;
+nonzero is release.
 
 For LEDs, physical button n uses SET_COLOR button id 7 + n. Button 1 (id 7) is
 the device status light; the device drives it, so never write it.

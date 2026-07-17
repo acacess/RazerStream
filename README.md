@@ -2,7 +2,8 @@
 
 [![CI](https://github.com/ShoelessTim/RazerStream/actions/workflows/ci.yml/badge.svg)](https://github.com/ShoelessTim/RazerStream/actions/workflows/ci.yml)
 
-A native macOS app for the **Razer Stream Controller**, the 8-button, 6-knob,
+A native macOS app for the **Razer Stream Controller** and **Razer Stream
+Controller X**. The original is an 8-button, 6-knob,
 touchscreen macro deck that Loupedeck built and Logitech orphaned. When the
 official software was retired the hardware still worked; this project talks to
 it directly so the device keeps living.
@@ -14,8 +15,8 @@ Not affiliated with Razer, Loupedeck, or Logitech.
 
 ## Features
 
-- Full control of all 8 LCD tiles, the touchscreen surface, 6 rotary encoders
-  (turn and press), and the 8 physical buttons with color LEDs
+- Full control of the original controller's 12 LCD tiles, touchscreen surface,
+  6 rotary encoders, and 8 physical LED buttons; or the X's 15 LCD keys
 - Draw labels, colors, SF Symbols icons, or custom images to any tile
 - Behavior modes per control: tap, toggle (stateful, like play/pause),
   momentary (hold), and shift (hold to reveal another page)
@@ -29,7 +30,7 @@ Not affiliated with Razer, Loupedeck, or Logitech.
 ## Requirements
 
 - macOS 14 or later
-- A Razer Stream Controller (USB VID 0x1532, PID 0x0D06)
+- A Razer Stream Controller (USB VID 0x1532, PID 0x0D06) or Stream Controller X (PID 0x0D09)
 - Xcode 16 or later to build
 
 ## Install (no building required)
@@ -51,6 +52,9 @@ Or by hand:
 
 Either way, grant the Accessibility permission when prompted; keystrokes and
 media keys need it.
+
+Quit Loupedeck and Razer Synapse before opening RazerStream. Only one app can
+own the controller's serial connection at a time.
 
 ## Build and run
 
