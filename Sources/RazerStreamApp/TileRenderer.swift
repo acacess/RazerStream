@@ -403,7 +403,7 @@ enum TileRenderer {
     }
 
     /// A centered usage bar (12pt tall, 12pt side margins) with a caption
-    /// above it — the shared layout for the square-tile CPU/RAM/disk meters.
+    /// above it; the shared layout for the square-tile CPU/RAM/disk meters.
     private static func drawLabeledBar(_ caption: String, fraction: Double, in ctx: CGContext, canvas: Int, captionY: CGFloat, barY: CGFloat) {
         let s = CGFloat(canvas)
         let barWidth = s - 24
@@ -411,7 +411,7 @@ enum TileRenderer {
         drawMeterBar(fraction: fraction, in: ctx, x: (s - barWidth) / 2, y: barY, width: barWidth, height: 12)
     }
 
-    /// A usage pie with a caption below it — the shared layout for the narrow
+    /// A usage pie with a caption below it; the shared layout for the narrow
     /// knob-strip CPU/RAM/disk meters.
     private static func drawLabeledPie(_ caption: String, fraction: Double, in ctx: CGContext, width: Int, height: Int, center: CGPoint, radius: CGFloat, captionY: CGFloat) {
         drawPieChart(fraction: fraction, in: ctx, center: center, radius: radius)

@@ -524,7 +524,7 @@ final class DeviceManager: ObservableObject {
     /// captured when it started, so letting it run alongside a brightness
     /// change would let that stale scale win the last LED write. During normal
     /// brightness dialing no page push is in flight, so this only pre-empts the
-    /// rare page-change-then-immediately-dial overlap — a fair trade for LEDs
+    /// rare page-change-then-immediately-dial overlap; a fair trade for LEDs
     /// that always reflect the current level.
     func pushBrightness() {
         guard let device, let store else { return }

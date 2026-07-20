@@ -7,7 +7,7 @@ enum SystemMeter {
     // CPU usage is a delta between two tick snapshots, so it needs shared
     // state (the previous snapshot) across calls. Every call site is
     // nonisolated and may fire from more than one render Task, so the shared
-    // state is guarded by `lock` for real — the `unsafe` opt-out is honored by
+    // state is guarded by `lock` for real; the `unsafe` opt-out is honored by
     // never touching these outside the lock, not by an unproven "always
     // serial" assumption.
     private static let lock = NSLock()

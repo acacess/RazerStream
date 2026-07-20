@@ -45,7 +45,7 @@ enum DiskSpaceMeter {
             else { continue }
             result.append((name, url.path))
         }
-        // Boot volume ("/") always first, under its real display name — it may
+        // Boot volume ("/") always first, under its real display name; it may
         // arrive anywhere in FileManager's order, or (rarely) not be browsable
         // and get filtered out above, so resolve its name directly if missing.
         if let idx = result.firstIndex(where: { $0.path == "/" }) {
