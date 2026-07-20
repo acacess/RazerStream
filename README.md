@@ -1,6 +1,7 @@
 # RazerStream
 
 [![CI](https://github.com/ShoelessTim/RazerStream/actions/workflows/ci.yml/badge.svg)](https://github.com/ShoelessTim/RazerStream/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/ShoelessTim/RazerStream)](https://github.com/ShoelessTim/RazerStream/releases/latest)
 
 A native macOS app for the **Razer Stream Controller** and **Razer Stream
 Controller X**. The original is an 8-button, 6-knob,
@@ -11,27 +12,61 @@ it directly so the device keeps living.
 RazerStream is faster and lighter than the app it replaces, and it is a
 community project; fork it, extend it, send pull requests.
 
+**Current release: [v1.5.3](https://github.com/ShoelessTim/RazerStream/releases/tag/v1.5.3)**
+
 Not affiliated with Razer, Loupedeck, or Logitech.
 
 ## Features
 
 - Full control of the original controller's 12 LCD tiles, touchscreen surface,
-  6 rotary encoders, and 8 physical LED buttons; or the X's 15 LCD keys
-- Draw labels, colors, SF Symbols icons, or custom images to any tile
+  6 rotary encoders (turn and press), and 8 physical buttons with color LEDs;
+  or the Stream Controller X's 15 LCD keys
+- Draw labels, colors, SF Symbols icons, or custom images to any tile or knob;
+  a searchable icon library (SF Symbols, bundled Lucide/Bootstrap packs, your
+  own folders of PNG/SVG files) with a Recent tab
 - Behavior modes per control: tap, toggle (stateful, like play/pause),
   momentary (hold), and shift (hold to reveal another page)
 - Actions: open app, open URL, shell command, AppleScript, recorded keystroke,
-  media keys (play/pause, next, previous), volume with the native on-screen HUD,
-  page navigation, and show the app window
-- Multiple pages per profile; switch or use them as shift layers
+  media keys, volume with the native on-screen HUD, screen brightness, button
+  LED brightness, page navigation, show the app window, and **macros** (ordered
+  multi-step sequences with optional delays between steps)
+- Knob rotation presets: Volume, Screen Brightness, Button LED Brightness,
+  Screen + LED Brightness, Page Navigation, Track skip, and Mouse Scroll
+  (vertical or horizontal) are each a single choice instead of hand-wiring
+  clockwise and counterclockwise separately, with one Settings toggle to flip
+  which direction counts as "up" for all of them; fast turns step further. A
+  knob can also be pinned so its config is shared across every page instead of
+  set up per page.
+- Multiple pages per profile (sidebar +/- to add or remove); switch manually,
+  use shift-hold layers, or let RazerStream switch pages automatically based
+  on which app is frontmost
+- Live tiles that redraw themselves: a clock, a CPU/RAM usage meter, and
+  disk free space on a chosen volume (bars on tiles; pie charts on knob strips)
+- Haptic feedback on press (device-dependent), with a pattern picker
+- Idle dimming: the screen, plus the original controller's button LEDs, fade
+  after inactivity and wake on any input; its status light is never touched
+- Export or import a single profile as a standalone `.razerstream` file
+- Profile version history (autosave snapshots) in place of undo/redo
 - Native color panel (crayons included), dark mode that follows the system,
-  launch at login, and a device self-test with LED sweep and screen pattern
+  launch at login, and a model-aware device self-test
+
+## What's new in 1.5.3
+
+- **Fixed:** idle dim soft-fail / deck going dead after inactivity. Live
+  tiles no longer flood the serial port while dimmed; brightness and LED
+  pushes respect dim state; LED dim/wake is cancelable.
+- **1.5.2:** mouse scroll knobs.
+- **1.5.1:** pack icons no longer vanish on relaunch.
+- **1.5.0:** multi-action macros.
+
+Full notes: [release v1.5.3](https://github.com/ShoelessTim/RazerStream/releases/tag/v1.5.3).
+Docs and FAQ: [project wiki](https://github.com/ShoelessTim/RazerStream/wiki).
 
 ## Requirements
 
 - macOS 14 or later
 - A Razer Stream Controller (USB VID 0x1532, PID 0x0D06) or Stream Controller X (PID 0x0D09)
-- Xcode 16 or later to build
+- Xcode 16 or later to build from source
 
 ## Install (no building required)
 
@@ -40,11 +75,13 @@ With Homebrew:
 ```sh
 brew tap shoelesstim/tap
 brew install --cask razerstream
+# later:
+brew upgrade --cask razerstream
 ```
 
 Or by hand:
 
-1. Download `RazerStream-vX.Y.Z.zip` from the
+1. Download `RazerStream-v1.5.3.zip` from the
    [latest release](https://github.com/ShoelessTim/RazerStream/releases/latest)
 2. Unzip and drag `RazerStream.app` into `/Applications`
 3. Double-click to open; releases are Developer ID signed and notarized by
@@ -78,13 +115,16 @@ swift run rstream brightness 7
 
 ## Project layout
 
-- `Sources/RazerStreamKit` the protocol library; serial transport, WebSocket
-  framing, device commands and events. Depend on this alone to talk to the
-  hardware from any Swift program.
+- `Packages/RazerStreamKit` the protocol library, its own standalone Swift
+  package; serial transport, WebSocket framing, device commands and events.
+  Depend on this alone (by local path, or fork it out) to talk to the
+  hardware from any Swift program without pulling in the CLI or the app.
 - `Sources/RazerStreamCLI` the `rstream` command-line tool.
 - `Sources/RazerStreamApp` the SwiftUI application.
 - `PROTOCOL.md` the reverse-engineered wire protocol, documented byte by byte.
 - `ROADMAP.md` where this is going.
+- [Wiki](https://github.com/ShoelessTim/RazerStream/wiki) install notes, FAQ,
+  changelog, and roadmap for contributors.
 
 ## Other platforms
 

@@ -46,8 +46,8 @@ cat > "$APP/Contents/Info.plist" << 'PLIST'
     <key>CFBundleName</key>                <string>RazerStream</string>
     <key>CFBundleDisplayName</key>         <string>RazerStream</string>
     <key>CFBundlePackageType</key>         <string>APPL</string>
-    <key>CFBundleShortVersionString</key>  <string>1.4.1</string>
-    <key>CFBundleVersion</key>             <string>8</string>
+    <key>CFBundleShortVersionString</key>  <string>1.5.3</string>
+    <key>CFBundleVersion</key>             <string>21</string>
     <key>LSMinimumSystemVersion</key>      <string>14.0</string>
     <key>CFBundleIconFile</key>            <string>AppIcon</string>
     <key>NSHighResolutionCapable</key>     <true/>
@@ -68,6 +68,14 @@ cat > "$APP/Contents/Info.plist" << 'PLIST'
                     <string>razerstream</string>
                 </array>
             </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>  <string>org.community.razerstream.tile</string>
+            <key>UTTypeDescription</key> <string>RazerStream Tile (internal drag payload)</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
         </dict>
     </array>
 </dict>

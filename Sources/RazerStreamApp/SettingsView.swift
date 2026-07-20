@@ -33,6 +33,7 @@ struct SettingsView: View {
     @AppStorage("appearanceMode") private var appearanceMode = 0
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @State private var brightness: Double = 8
+    @State private var ledBrightness: Double = 10
     @State private var hapticsEnabled = HapticFeedback.isEnabled
     @State private var hapticPattern = HapticFeedback.pattern
     @State private var clockwiseIncreases = KnobDirection.clockwiseIncreases
@@ -109,25 +110,45 @@ struct SettingsView: View {
                 }
                 .onChange(of: brightness) { _, v in
                     store.updateActive { $0.brightness = UInt8(v) }
-                    deviceManager.pushCurrentPage()
+                    deviceManager.pushBrightness()
+                }
+            }
+
+            if store.activeProfile.deviceModel.capabilities.contains(.buttonLEDs) {
+                Section {
+                    HStack {
+                        Image(systemName: "circle.dotted")
+                        Slider(value: $ledBrightness, in: 0...10, step: 1)
+                        Image(systemName: "circle.fill")
+                    }
+                    .onChange(of: ledBrightness) { _, v in
+                        store.updateActive { $0.ledBrightness = UInt8(v) }
+                        deviceManager.pushBrightness()
+                    }
+                } header: {
+                    Text("Button LEDs")
+                } footer: {
+                    Text("Also assignable to a knob (Rotation > Button LED Brightness). The status light isn't affected either way.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
             if store.activeProfile.deviceModel.capabilities.contains(.knobs) {
                 Section {
-                Picker("Turning right (clockwise)", selection: $clockwiseIncreases) {
-                    Text("Increases").tag(true)
-                    Text("Decreases").tag(false)
-                }
-                .onChange(of: clockwiseIncreases) { _, v in
-                    KnobDirection.clockwiseIncreases = v
-                    store.reapplyKnobDirection()
-                    deviceManager.pushCurrentPage()
-                }
+                    Picker("Turning right (clockwise)", selection: $clockwiseIncreases) {
+                        Text("Increases").tag(true)
+                        Text("Decreases").tag(false)
+                    }
+                    .onChange(of: clockwiseIncreases) { _, v in
+                        KnobDirection.clockwiseIncreases = v
+                        store.reapplyKnobDirection()
+                        deviceManager.pushCurrentPage()
+                    }
                 } footer: {
-                Text("Applies to every knob set to Volume or Brightness rotation, on every page and profile.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text("Applies to every knob set to Volume, Brightness, Page Navigation, Track, or Mouse Scroll rotation, on every page and profile.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -144,7 +165,7 @@ struct SettingsView: View {
                     .onChange(of: idleDimmingMinutes) { _, v in IdleDimming.minutes = v }
                 }
             } footer: {
-                Text("Dims the panel after no button, knob, or touch input; any input wakes it back up to its normal brightness.")
+                Text("Dims supported device lighting after no input; any input wakes it. The original controller's status light is never dimmed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -163,6 +184,7 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .onAppear {
             brightness = Double(store.activeProfile.brightness)
+            ledBrightness = Double(store.activeProfile.ledBrightness)
             clockwiseIncreases = KnobDirection.clockwiseIncreases
             idleDimmingEnabled = IdleDimming.isEnabled
             idleDimmingMinutes = IdleDimming.minutes

@@ -3,6 +3,37 @@ import RazerStreamKit
 
 // MARK: - Actions a control can trigger
 
+/// One step in a multi-action macro. Runs `action`, then waits `delayAfterMs`
+/// before the next step (the wait after the last step is ignored). Nested
+/// `.sequence` actions are flattened at play time; the editor never offers
+/// Macro as a step type, so users cannot build trees by accident.
+struct MacroStep: Codable, Equatable, Identifiable {
+    var id: UUID
+    var action: ControlAction
+    /// Milliseconds to wait after this step before the next one. 0 means
+    /// fire the next step immediately. A small value (50 to 100) is typical
+    /// between keystrokes so the frontmost app can process each chord.
+    var delayAfterMs: UInt16
+
+    init(id: UUID = UUID(), action: ControlAction = .none, delayAfterMs: UInt16 = 100) {
+        self.id = id
+        self.action = action
+        self.delayAfterMs = delayAfterMs
+    }
+
+    // Older encodings won't have id; generate one on load so ForEach works.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        action = try c.decodeIfPresent(ControlAction.self, forKey: .action) ?? .none
+        delayAfterMs = try c.decodeIfPresent(UInt16.self, forKey: .delayAfterMs) ?? 100
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, action, delayAfterMs
+    }
+}
+
 enum ControlAction: Codable, Equatable {
     case none
     case launchApp(path: String)
@@ -18,10 +49,23 @@ enum ControlAction: Codable, Equatable {
     case volumeMute
     case brightnessUp                 // steps the device screen brightness
     case brightnessDown
+    case ledBrightnessUp              // steps the 7 configurable button LEDs
+    case ledBrightnessDown
+    case bothBrightnessUp             // steps screen and button LED brightness together
+    case bothBrightnessDown
+    case mouseScrollUp                // CGEvent scroll; needs Accessibility
+    case mouseScrollDown
+    case mouseScrollLeft
+    case mouseScrollRight
+    case mouseClick                   // left click at the current cursor position
     case gotoPage(Int)                // jump to page index
     case nextPage
     case prevPage
     case showApp                      // bring RazerStream front and center
+    /// Ordered multi-action macro: each step is any non-macro ControlAction
+    /// plus an optional delay after it. First real general "one control does
+    /// many things" path (Screen + LED Brightness was a dedicated special case).
+    case sequence([MacroStep])
 
     var displayName: String {
         switch self {
@@ -39,11 +83,29 @@ enum ControlAction: Codable, Equatable {
         case .volumeMute:           return "Mute"
         case .brightnessUp:         return "Brightness +"
         case .brightnessDown:       return "Brightness −"
+        case .ledBrightnessUp:      return "Button LED Brightness +"
+        case .ledBrightnessDown:    return "Button LED Brightness −"
+        case .bothBrightnessUp:     return "Brightness (Screen + LEDs) +"
+        case .bothBrightnessDown:   return "Brightness (Screen + LEDs) −"
+        case .mouseScrollUp:        return "Scroll Up"
+        case .mouseScrollDown:      return "Scroll Down"
+        case .mouseScrollLeft:      return "Scroll Left"
+        case .mouseScrollRight:     return "Scroll Right"
+        case .mouseClick:           return "Mouse Click"
         case .gotoPage(let p):      return "Go to page \(p + 1)"
         case .nextPage:             return "Next page"
         case .prevPage:             return "Previous page"
         case .showApp:              return "Show RazerStream"
+        case .sequence(let steps):
+            let n = steps.count
+            return n == 1 ? "Macro (1 step)" : "Macro (\(n) steps)"
         }
+    }
+
+    /// True when this is a multi-step macro (possibly empty).
+    var isSequence: Bool {
+        if case .sequence = self { return true }
+        return false
     }
 }
 
@@ -64,11 +126,15 @@ enum ControlMode: Codable, Equatable {
 enum LiveContent: Codable, Equatable {
     case none
     case clock
+    case systemMeter
+    case diskSpace     // free space on a chosen volume; see *.diskSpaceVolume
 
     var displayName: String {
         switch self {
-        case .none:  return "None"
-        case .clock: return "Clock"
+        case .none:        return "None"
+        case .clock:       return "Clock"
+        case .systemMeter: return "CPU / RAM"
+        case .diskSpace:   return "Disk Space"
         }
     }
 }
@@ -83,13 +149,14 @@ struct TileConfig: Codable, Equatable {
     var imagePath: String? = nil      // custom image file (overrides symbol)
     var iconTint: Bool = false        // tint the image white; for mono pack SVGs
     var liveContent: LiveContent = .none   // self-updating content; overrides label/icon
+    var diskSpaceVolume: String = "/"      // which mounted volume, when liveContent == .diskSpace
     var action: ControlAction = .none
     var releaseAction: ControlAction = .none   // toggle-off / momentary-release
     var mode: ControlMode = .tap
 
     init(label: String = "", colorHex: String = "333333", sfSymbol: String? = nil,
          altSymbol: String? = nil, imagePath: String? = nil, iconTint: Bool = false,
-         liveContent: LiveContent = .none,
+         liveContent: LiveContent = .none, diskSpaceVolume: String = "/",
          action: ControlAction = .none, releaseAction: ControlAction = .none,
          mode: ControlMode = .tap) {
         self.label = label
@@ -99,6 +166,7 @@ struct TileConfig: Codable, Equatable {
         self.imagePath = imagePath
         self.iconTint = iconTint
         self.liveContent = liveContent
+        self.diskSpaceVolume = diskSpaceVolume
         self.action = action
         self.releaseAction = releaseAction
         self.mode = mode
@@ -114,6 +182,7 @@ struct TileConfig: Codable, Equatable {
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath)
         iconTint = try c.decodeIfPresent(Bool.self, forKey: .iconTint) ?? false
         liveContent = try c.decodeIfPresent(LiveContent.self, forKey: .liveContent) ?? .none
+        diskSpaceVolume = try c.decodeIfPresent(String.self, forKey: .diskSpaceVolume) ?? "/"
         action = try c.decodeIfPresent(ControlAction.self, forKey: .action) ?? .none
         releaseAction = try c.decodeIfPresent(ControlAction.self, forKey: .releaseAction) ?? .none
         mode = try c.decodeIfPresent(ControlMode.self, forKey: .mode) ?? .tap
@@ -126,12 +195,13 @@ struct KnobConfig: Codable, Equatable {
     var imagePath: String? = nil      // custom image file (overrides symbol)
     var iconTint: Bool = false        // tint the image white; for mono pack SVGs
     var liveContent: LiveContent = .none   // self-updating content; overrides label/icon
+    var diskSpaceVolume: String = "/"      // which mounted volume, when liveContent == .diskSpace
     var clockwise: ControlAction = .none
     var counterClockwise: ControlAction = .none
     var press: ControlAction = .none
 
     init(label: String = "", sfSymbol: String? = nil, imagePath: String? = nil,
-         iconTint: Bool = false, liveContent: LiveContent = .none,
+         iconTint: Bool = false, liveContent: LiveContent = .none, diskSpaceVolume: String = "/",
          clockwise: ControlAction = .none, counterClockwise: ControlAction = .none,
          press: ControlAction = .none) {
         self.label = label
@@ -139,6 +209,7 @@ struct KnobConfig: Codable, Equatable {
         self.imagePath = imagePath
         self.iconTint = iconTint
         self.liveContent = liveContent
+        self.diskSpaceVolume = diskSpaceVolume
         self.clockwise = clockwise
         self.counterClockwise = counterClockwise
         self.press = press
@@ -152,6 +223,7 @@ struct KnobConfig: Codable, Equatable {
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath)
         iconTint = try c.decodeIfPresent(Bool.self, forKey: .iconTint) ?? false
         liveContent = try c.decodeIfPresent(LiveContent.self, forKey: .liveContent) ?? .none
+        diskSpaceVolume = try c.decodeIfPresent(String.self, forKey: .diskSpaceVolume) ?? "/"
         clockwise = try c.decodeIfPresent(ControlAction.self, forKey: .clockwise) ?? .none
         counterClockwise = try c.decodeIfPresent(ControlAction.self, forKey: .counterClockwise) ?? .none
         press = try c.decodeIfPresent(ControlAction.self, forKey: .press) ?? .none
@@ -216,6 +288,7 @@ struct Profile: Codable, Equatable, Identifiable {
     var pages: [Page] = [Page(name: "Page 1")]
     var brightness: UInt8 = 8
     var deviceModel: DeviceModel = .streamController
+    var ledBrightness: UInt8 = 10   // 0...10, matching screen brightness's convention; the 7 configurable button LEDs are scaled by this fraction of their configured color
 
     // App-switching: which page to show automatically when a given app
     // becomes frontmost. Keyed by bundle identifier rather than app name,
@@ -234,7 +307,8 @@ struct Profile: Codable, Equatable, Identifiable {
     var knobIsGlobal: [Bool] = Array(repeating: false, count: 6)
 
     init(id: UUID = UUID(), name: String = "Default", pages: [Page]? = nil,
-         brightness: UInt8 = 8, deviceModel: DeviceModel = .streamController,
+         brightness: UInt8 = 8, ledBrightness: UInt8 = 10,
+         deviceModel: DeviceModel = .streamController,
          appSwitchingEnabled: Bool = false,
          appPageMappings: [String: String] = [:],
          globalKnobs: [KnobConfig]? = nil,
@@ -244,6 +318,7 @@ struct Profile: Codable, Equatable, Identifiable {
         self.deviceModel = deviceModel
         self.pages = pages ?? [Page(name: "Page 1", model: deviceModel)]
         self.brightness = brightness
+        self.ledBrightness = ledBrightness
         self.appSwitchingEnabled = appSwitchingEnabled
         self.appPageMappings = appPageMappings
         self.globalKnobs = globalKnobs ?? Array(repeating: KnobConfig(), count: deviceModel.knobCount)
@@ -261,6 +336,7 @@ struct Profile: Codable, Equatable, Identifiable {
         deviceModel = try c.decodeIfPresent(DeviceModel.self, forKey: .deviceModel) ?? .streamController
         pages = try c.decodeIfPresent([Page].self, forKey: .pages) ?? [Page(name: "Page 1", model: deviceModel)]
         brightness = try c.decodeIfPresent(UInt8.self, forKey: .brightness) ?? 8
+        ledBrightness = try c.decodeIfPresent(UInt8.self, forKey: .ledBrightness) ?? 10
         appSwitchingEnabled = try c.decodeIfPresent(Bool.self, forKey: .appSwitchingEnabled) ?? false
         appPageMappings = try c.decodeIfPresent([String: String].self, forKey: .appPageMappings) ?? [:]
         globalKnobs = try c.decodeIfPresent([KnobConfig].self, forKey: .globalKnobs)
@@ -477,7 +553,44 @@ final class ProfileStore: ObservableObject {
         profiles = decoded.profiles
         activeProfileID = decoded.activeProfileID
         lastActiveProfileIDs = decoded.lastActiveProfileIDs
+        // Rewrite dead absolute paths into bundled IconPacks (App Translocation
+        // and app-move survivors). Returns true when anything changed so the
+        // caller can persist the repaired profile.
+        if stabilizeAllIconPaths() {
+            save()
+        }
         return true
+    }
+
+    /// Walks every tile/knob imagePath and rewrites bundled-pack absolute
+    /// paths to the stable `IconPacks/<pack>/<file>` form. Fixes profiles
+    /// that lost pack icons on every relaunch because they pointed at a
+    /// one-shot App Translocation directory.
+    @discardableResult
+    func stabilizeAllIconPaths() -> Bool {
+        var changed = false
+        func fix(_ path: inout String?) {
+            guard let p = path else { return }
+            let stable = IconPath.stabilize(p)
+            if stable != p {
+                path = stable
+                changed = true
+            }
+        }
+        for pIdx in profiles.indices {
+            for pageIdx in profiles[pIdx].pages.indices {
+                for tIdx in profiles[pIdx].pages[pageIdx].tiles.indices {
+                    fix(&profiles[pIdx].pages[pageIdx].tiles[tIdx].imagePath)
+                }
+                for kIdx in profiles[pIdx].pages[pageIdx].knobs.indices {
+                    fix(&profiles[pIdx].pages[pageIdx].knobs[kIdx].imagePath)
+                }
+            }
+            for kIdx in profiles[pIdx].globalKnobs.indices {
+                fix(&profiles[pIdx].globalKnobs[kIdx].imagePath)
+            }
+        }
+        return changed
     }
 
     func save() {

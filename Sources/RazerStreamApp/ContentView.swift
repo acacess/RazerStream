@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import Combine
 import UniformTypeIdentifiers
 import RazerStreamKit
@@ -179,61 +180,58 @@ struct ContentView: View {
     }
 
     private var sidebar: some View {
-        List(selection: selectedPageID) {
-            Section("Pages") {
-                ForEach(store.activeProfile.pages) { page in
-                    PageRow(page: page)
-                        .tag(page.id)
-                        .contextMenu {
-                            if store.activeProfile.pages.count > 1 {
-                                Button("Delete", role: .destructive) {
-                                    store.deletePage(page.id)
-                                    deviceManager.pushCurrentPage()
-                                }
-                            }
-                        }
-                }
-                .onMove { indices, newOffset in
-                    store.movePages(fromOffsets: indices, toOffset: newOffset)
-                    deviceManager.pushCurrentPage()
-                }
-            }
-        }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Classic Apple list accessory bar (System Settings, Login
-            // Items): a persistent +/- pair, not a hidden context menu.
-            VStack(spacing: 0) {
-                Divider()
-                HStack(spacing: 0) {
-                    Button {
+        VStack(spacing: 0) {
+            // At the top, not tucked into a bottom safeAreaInset: a
+            // safeAreaInset bar can end up clipped or simply not visible
+            // depending on window size and the exact List/NavigationSplitView
+            // layout pass on a given macOS version (reported: no add/delete
+            // controls visible at all, even after resizing). Above the list
+            // is unconditionally on-screen the moment the sidebar renders.
+            // Genuine NSSegmentedControl (.separated style) rather than a
+            // hand-built HStack of buttons, since that's the actual native
+            // control macOS itself uses for this exact pattern (Finder tags,
+            // System Settings lists, Mail mailboxes) and is more robust
+            // across OS versions than a custom SwiftUI reconstruction.
+            HStack(spacing: 0) {
+                PageAccessoryBar(
+                    canDelete: store.activeProfile.pages.count > 1,
+                    onAdd: {
                         store.addPage()
                         deviceManager.pushCurrentPage()
-                    } label: {
-                        Image(systemName: "plus")
-                            .frame(width: 22, height: 22)
-                    }
-                    .help("Add Page")
-
-                    Divider().frame(height: 12)
-
-                    Button {
+                    },
+                    onDelete: {
                         store.deletePage(store.currentPage.id)
                         deviceManager.pushCurrentPage()
-                    } label: {
-                        Image(systemName: "minus")
-                            .frame(width: 22, height: 22)
                     }
-                    .disabled(store.activeProfile.pages.count <= 1)
-                    .help("Remove Selected Page")
-
-                    Spacer()
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
+                )
+                .fixedSize()
+                Spacer()
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            Divider()
+
+            List(selection: selectedPageID) {
+                Section("Pages") {
+                    ForEach(store.activeProfile.pages) { page in
+                        PageRow(page: page)
+                            .tag(page.id)
+                            .contextMenu {
+                                if store.activeProfile.pages.count > 1 {
+                                    Button("Delete", role: .destructive) {
+                                        store.deletePage(page.id)
+                                        deviceManager.pushCurrentPage()
+                                    }
+                                }
+                            }
+                    }
+                    .onMove { indices, newOffset in
+                        store.movePages(fromOffsets: indices, toOffset: newOffset)
+                        deviceManager.pushCurrentPage()
+                    }
+                }
+            }
+            .listStyle(.sidebar)
         }
     }
 }
@@ -300,6 +298,69 @@ private struct PageRow: View {
         let trimmed = draftName.trimmingCharacters(in: .whitespaces)
         if !trimmed.isEmpty { store.renamePage(page.id, to: trimmed) }
         isEditing = false
+    }
+}
+
+// MARK: - Native +/- accessory control
+
+// NSSegmentedControl(.separated) is the actual AppKit control behind this
+// exact pattern in Finder's tag list, System Settings, and Mail's mailbox
+// list; wrapping it directly is more robust across macOS versions than a
+// hand-built HStack of SwiftUI buttons trying to look the same.
+private struct PageAccessoryBar: NSViewRepresentable {
+    var canDelete: Bool
+    var onAdd: () -> Void
+    var onDelete: () -> Void
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(
+            images: [
+                NSImage(systemSymbolName: "plus", accessibilityDescription: "Add Page")!,
+                NSImage(systemSymbolName: "minus", accessibilityDescription: "Remove Selected Page")!,
+            ],
+            trackingMode: .momentary,
+            target: context.coordinator,
+            action: #selector(Coordinator.segmentClicked(_:))
+        )
+        control.segmentStyle = .separated
+        for i in 0..<control.segmentCount {
+            control.setWidth(24, forSegment: i)
+        }
+        return control
+    }
+
+    func updateNSView(_ nsView: NSSegmentedControl, context: Context) {
+        context.coordinator.onAdd = onAdd
+        context.coordinator.onDelete = onDelete
+        nsView.setEnabled(true, forSegment: 0)
+        nsView.setEnabled(canDelete, forSegment: 1)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onAdd: onAdd, onDelete: onDelete)
+    }
+
+    // AppKit always delivers target/action on the main thread; mark the
+    // coordinator MainActor so reading selectedSegment (MainActor-isolated
+    // on current SDKs) and calling the SwiftUI closures is legal under
+    // strict concurrency (CI: Xcode 16.4 / macOS 15 SDK).
+    @MainActor
+    final class Coordinator: NSObject {
+        var onAdd: () -> Void
+        var onDelete: () -> Void
+
+        init(onAdd: @escaping () -> Void, onDelete: @escaping () -> Void) {
+            self.onAdd = onAdd
+            self.onDelete = onDelete
+        }
+
+        @objc func segmentClicked(_ sender: NSSegmentedControl) {
+            switch sender.selectedSegment {
+            case 0: onAdd()
+            case 1: onDelete()
+            default: break
+            }
+        }
     }
 }
 
@@ -375,7 +436,9 @@ extension ContentView {
                     .fill(Color.quantizedToTilePanel(hex: tile.colorHex))
                 if tile.liveContent == .clock {
                     clockFace()
-                } else if let path = tile.imagePath, let img = NSImage(contentsOfFile: path) {
+                } else if let stored = tile.imagePath,
+                          let path = IconPath.resolved(stored),
+                          let img = NSImage(contentsOfFile: path) {
                     Image(nsImage: img)
                         .renderingMode(tile.iconTint ? .template : .original)
                         .resizable().scaledToFit()
@@ -469,7 +532,9 @@ extension ContentView {
                             compactClockFace()
                         } else {
                             VStack(spacing: 4) {
-                                if let path = knob.imagePath, let img = NSImage(contentsOfFile: path) {
+                                if let stored = knob.imagePath,
+                                   let path = IconPath.resolved(stored),
+                                   let img = NSImage(contentsOfFile: path) {
                                     Image(nsImage: img)
                                         .renderingMode(knob.iconTint ? .template : .original)
                                         .resizable().scaledToFit()
@@ -585,6 +650,10 @@ extension ContentView {
 struct ActionEditor: View {
     let title: String
     @Binding var action: ControlAction
+    /// When false, Macro is hidden from the kind picker so step editors
+    /// cannot nest sequences (the engine would flatten them, but the UI
+    /// would be confusing). Top-level tile/knob/button editors leave this true.
+    var allowsMacro: Bool = true
     @EnvironmentObject var store: ProfileStore
 
     enum Kind: String, CaseIterable {
@@ -594,6 +663,7 @@ struct ActionEditor: View {
         case shell = "Shell Command"
         case script = "AppleScript"
         case keystroke = "Keystroke"
+        case macro = "Macro (multi-step)"
         case mediaPlayPause = "Play / Pause"
         case mediaNext = "Next Track"
         case mediaPrevious = "Previous Track"
@@ -602,6 +672,15 @@ struct ActionEditor: View {
         case volumeMute = "Mute"
         case brightnessUp = "Brightness +"
         case brightnessDown = "Brightness −"
+        case ledBrightnessUp = "Button LED Brightness +"
+        case ledBrightnessDown = "Button LED Brightness −"
+        case bothBrightnessUp = "Brightness (Screen + LEDs) +"
+        case bothBrightnessDown = "Brightness (Screen + LEDs) −"
+        case mouseScrollUp = "Scroll Up"
+        case mouseScrollDown = "Scroll Down"
+        case mouseScrollLeft = "Scroll Left"
+        case mouseScrollRight = "Scroll Right"
+        case mouseClick = "Mouse Click"
         case gotoPage = "Go to Page"
         case nextPage = "Next Page"
         case prevPage = "Previous Page"
@@ -611,15 +690,25 @@ struct ActionEditor: View {
     @State private var kind: Kind = .none
     @State private var param: String = ""
     @State private var pageIndex: Int = 0
+    @State private var macroSteps: [MacroStep] = []
+
+    private var availableKinds: [Kind] {
+        allowsMacro ? Kind.allCases : Kind.allCases.filter { $0 != .macro }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Picker("", selection: $kind) {
-                ForEach(Kind.allCases, id: \.self) { Text($0.rawValue) }
+                ForEach(availableKinds, id: \.self) { Text($0.rawValue) }
             }
             .labelsHidden()
-            .onChange(of: kind) { syncOut() }
+            .onChange(of: kind) { _, newKind in
+                if newKind == .macro, macroSteps.isEmpty {
+                    macroSteps = [MacroStep()]
+                }
+                syncOut()
+            }
 
             switch kind {
             case .launchApp:
@@ -645,6 +734,9 @@ struct ActionEditor: View {
             case .keystroke:
                 KeystrokeRecorder(combo: $param)
                     .onChange(of: param) { syncOut() }
+            case .macro:
+                MacroEditor(steps: $macroSteps)
+                    .onChange(of: macroSteps) { syncOut() }
             case .gotoPage:
                 Picker("", selection: $pageIndex) {
                     ForEach(0..<store.activeProfile.pages.count, id: \.self) { i in
@@ -669,6 +761,16 @@ struct ActionEditor: View {
         case .shellCommand(let c): kind = .shell;      param = c
         case .appleScript(let s):  kind = .script;     param = s
         case .keystroke(let k):    kind = .keystroke;  param = k
+        case .sequence(let steps):
+            // Step-level editors never show Macro; if a nested sequence slips
+            // in via import, surface it as empty rather than recurse the UI.
+            if allowsMacro {
+                kind = .macro
+                macroSteps = steps.isEmpty ? [MacroStep()] : steps
+            } else {
+                kind = .none
+                param = ""
+            }
         case .mediaPlayPause:      kind = .mediaPlayPause
         case .mediaNext:           kind = .mediaNext
         case .mediaPrevious:       kind = .mediaPrevious
@@ -677,6 +779,15 @@ struct ActionEditor: View {
         case .volumeMute:          kind = .volumeMute
         case .brightnessUp:        kind = .brightnessUp
         case .brightnessDown:      kind = .brightnessDown
+        case .ledBrightnessUp:     kind = .ledBrightnessUp
+        case .ledBrightnessDown:   kind = .ledBrightnessDown
+        case .bothBrightnessUp:    kind = .bothBrightnessUp
+        case .bothBrightnessDown:  kind = .bothBrightnessDown
+        case .mouseScrollUp:       kind = .mouseScrollUp
+        case .mouseScrollDown:     kind = .mouseScrollDown
+        case .mouseScrollLeft:     kind = .mouseScrollLeft
+        case .mouseScrollRight:    kind = .mouseScrollRight
+        case .mouseClick:          kind = .mouseClick
         case .gotoPage(let p):     kind = .gotoPage;   pageIndex = p
         case .nextPage:            kind = .nextPage
         case .prevPage:            kind = .prevPage
@@ -692,6 +803,7 @@ struct ActionEditor: View {
         case .shell:      action = .shellCommand(param)
         case .script:     action = .appleScript(param)
         case .keystroke:  action = .keystroke(param)
+        case .macro:      action = .sequence(macroSteps)
         case .mediaPlayPause: action = .mediaPlayPause
         case .mediaNext:      action = .mediaNext
         case .mediaPrevious:  action = .mediaPrevious
@@ -700,11 +812,113 @@ struct ActionEditor: View {
         case .volumeMute: action = .volumeMute
         case .brightnessUp:   action = .brightnessUp
         case .brightnessDown: action = .brightnessDown
+        case .ledBrightnessUp:   action = .ledBrightnessUp
+        case .ledBrightnessDown: action = .ledBrightnessDown
+        case .bothBrightnessUp:   action = .bothBrightnessUp
+        case .bothBrightnessDown: action = .bothBrightnessDown
+        case .mouseScrollUp:    action = .mouseScrollUp
+        case .mouseScrollDown:  action = .mouseScrollDown
+        case .mouseScrollLeft:  action = .mouseScrollLeft
+        case .mouseScrollRight: action = .mouseScrollRight
+        case .mouseClick:       action = .mouseClick
         case .gotoPage:   action = .gotoPage(pageIndex)
         case .nextPage:   action = .nextPage
         case .prevPage:   action = .prevPage
         case .showApp:    action = .showApp
         }
+    }
+}
+
+// MARK: - Macro (multi-step) editor
+
+/// Ordered list of leaf actions plus a post-step delay. Used when the parent
+/// ActionEditor kind is Macro; each step's ActionEditor has allowsMacro false.
+struct MacroEditor: View {
+    @Binding var steps: [MacroStep]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Steps run top to bottom. Delay is after that step, before the next; multi-keystroke macros usually want 50 to 100 ms between chords.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, _ in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Step \(index + 1)")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        if steps.count > 1 {
+                            Button(role: .destructive) {
+                                steps.remove(at: index)
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove step")
+                        }
+                    }
+                    ActionEditor(
+                        title: "Action",
+                        action: stepActionBinding(at: index),
+                        allowsMacro: false
+                    )
+                    if index < steps.count - 1 {
+                        HStack {
+                            Text("Then wait")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField(
+                                "",
+                                value: stepDelayBinding(at: index),
+                                format: .number
+                            )
+                            .frame(width: 56)
+                            Text("ms")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                    }
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
+            }
+
+            Button {
+                steps.append(MacroStep())
+            } label: {
+                Label("Add Step", systemImage: "plus.circle")
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    private func stepActionBinding(at index: Int) -> Binding<ControlAction> {
+        Binding(
+            get: {
+                guard steps.indices.contains(index) else { return .none }
+                return steps[index].action
+            },
+            set: { newValue in
+                guard steps.indices.contains(index) else { return }
+                steps[index].action = newValue
+            }
+        )
+    }
+
+    private func stepDelayBinding(at index: Int) -> Binding<UInt16> {
+        Binding(
+            get: {
+                guard steps.indices.contains(index) else { return 100 }
+                return steps[index].delayAfterMs
+            },
+            set: { newValue in
+                guard steps.indices.contains(index) else { return }
+                steps[index].delayAfterMs = min(newValue, 60_000)
+            }
+        )
     }
 }
 
@@ -812,6 +1026,7 @@ struct TileInspector: View {
     @State private var imagePath = ""
     @State private var iconTint = false
     @State private var liveContent: LiveContent = .none
+    @State private var diskSpaceVolume = "/"
     @State private var action: ControlAction = .none
     @State private var releaseAction: ControlAction = .none
     @State private var mode: ControlMode = .tap
@@ -824,9 +1039,24 @@ struct TileInspector: View {
                 Picker("Content", selection: $liveContent) {
                     Text("Static").tag(LiveContent.none)
                     Text("Clock").tag(LiveContent.clock)
+                    Text("CPU / RAM").tag(LiveContent.systemMeter)
+                    Text("Disk Space").tag(LiveContent.diskSpace)
                 }
                 if liveContent == .clock {
                     Text("Shows the current time; updates on its own once a minute.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if liveContent == .systemMeter {
+                    Text("Shows CPU and memory usage; updates on its own every 2 seconds.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if liveContent == .diskSpace {
+                    Picker("Volume", selection: $diskSpaceVolume) {
+                        ForEach(DiskSpaceMeter.mountedVolumes(), id: \.path) { volume in
+                            Text(volume.name).tag(volume.path)
+                        }
+                    }
+                    Text("Shows free space on the chosen volume; updates on its own once a minute.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -897,6 +1127,7 @@ struct TileInspector: View {
         imagePath = tile.imagePath ?? ""
         iconTint = tile.iconTint
         liveContent = tile.liveContent
+        diskSpaceVolume = tile.diskSpaceVolume
         action = tile.action
         releaseAction = tile.releaseAction
         mode = tile.mode
@@ -909,9 +1140,10 @@ struct TileInspector: View {
                 colorHex: color.hexString,
                 sfSymbol: sfSymbol.isEmpty ? nil : sfSymbol,
                 altSymbol: altSymbol.isEmpty ? nil : altSymbol,
-                imagePath: imagePath.isEmpty ? nil : imagePath,
+                imagePath: imagePath.isEmpty ? nil : IconPath.stabilize(imagePath),
                 iconTint: iconTint,
                 liveContent: liveContent,
+                diskSpaceVolume: diskSpaceVolume,
                 action: action,
                 releaseAction: releaseAction,
                 mode: mode
@@ -933,6 +1165,7 @@ struct KnobInspector: View {
     @State private var imagePath = ""
     @State private var iconTint = false
     @State private var liveContent: LiveContent = .none
+    @State private var diskSpaceVolume = "/"
     @State private var clockwise: ControlAction = .none
     @State private var counterClockwise: ControlAction = .none
     @State private var press: ControlAction = .none
@@ -952,9 +1185,24 @@ struct KnobInspector: View {
                 Picker("Content", selection: $liveContent) {
                     Text("Static").tag(LiveContent.none)
                     Text("Clock").tag(LiveContent.clock)
+                    Text("CPU / RAM").tag(LiveContent.systemMeter)
+                    Text("Disk Space").tag(LiveContent.diskSpace)
                 }
                 if liveContent == .clock {
                     Text("Shows the current time; updates on its own once a minute.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if liveContent == .systemMeter {
+                    Text("Shows CPU and memory usage; updates on its own every 2 seconds.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if liveContent == .diskSpace {
+                    Picker("Volume", selection: $diskSpaceVolume) {
+                        ForEach(DiskSpaceMeter.mountedVolumes(), id: \.path) { volume in
+                            Text(volume.name).tag(volume.path)
+                        }
+                    }
+                    Text("Shows free space on the chosen volume; updates on its own once a minute.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -1038,6 +1286,7 @@ struct KnobInspector: View {
         imagePath = knob.imagePath ?? ""
         iconTint = knob.iconTint
         liveContent = knob.liveContent
+        diskSpaceVolume = knob.diskSpaceVolume
         clockwise = knob.clockwise
         counterClockwise = knob.counterClockwise
         press = knob.press
@@ -1051,9 +1300,10 @@ struct KnobInspector: View {
         store.updateKnob(knobIndex, KnobConfig(
             label: label,
             sfSymbol: sfSymbol.isEmpty ? nil : sfSymbol,
-            imagePath: imagePath.isEmpty ? nil : imagePath,
+            imagePath: imagePath.isEmpty ? nil : IconPath.stabilize(imagePath),
             iconTint: iconTint,
             liveContent: liveContent,
+            diskSpaceVolume: diskSpaceVolume,
             clockwise: clockwise,
             counterClockwise: counterClockwise,
             press: press

@@ -102,6 +102,12 @@ enum TileRenderer {
         if tile.liveContent == .clock {
             drawClockFace(in: ctx, canvas: size)
             return rgb565(from: ctx, width: size, height: size)
+        } else if tile.liveContent == .systemMeter {
+            drawSystemMeter(in: ctx, canvas: size)
+            return rgb565(from: ctx, width: size, height: size)
+        } else if tile.liveContent == .diskSpace {
+            drawDiskSpace(in: ctx, canvas: size, volumePath: tile.diskSpaceVolume)
+            return rgb565(from: ctx, width: size, height: size)
         }
 
         // Toggles that are ON use the alternate icon when set
@@ -109,13 +115,15 @@ enum TileRenderer {
 
         // Custom image beats SF symbol; both centered. Tinted images (mono
         // SVG pack icons) render white with symbol-style insets.
-        if let path = tile.imagePath, let nsImage = NSImage(contentsOfFile: path) {
+        if let stored = tile.imagePath,
+           let path = IconPath.resolved(stored),
+           let nsImage = NSImage(contentsOfFile: path) {
             if tile.iconTint {
                 if let cgImage = tintedWhite(nsImage)?
                     .cgImage(forProposedRect: nil, context: nil, hints: nil) {
                     drawFitted(cgImage, in: ctx, canvas: size, inset: 18)
                 }
-            } else if let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            } else if let cgImage = normalizedImage(nsImage).cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 drawFitted(cgImage, in: ctx, canvas: size, inset: 0)
             }
         } else if let symbol = effectiveSymbol,
@@ -155,6 +163,12 @@ enum TileRenderer {
         if knob.liveContent == .clock {
             drawCompactClockFace(in: ctx, width: w, height: h)
             return rgb565(from: ctx, width: w, height: h)
+        } else if knob.liveContent == .systemMeter {
+            drawCompactSystemMeter(in: ctx, width: w, height: h)
+            return rgb565(from: ctx, width: w, height: h)
+        } else if knob.liveContent == .diskSpace {
+            drawCompactDiskSpace(in: ctx, width: w, height: h, volumePath: knob.diskSpaceVolume)
+            return rgb565(from: ctx, width: w, height: h)
         }
 
         // Center the icon and label as one vertical group; icon alone sits
@@ -165,11 +179,13 @@ enum TileRenderer {
         // Custom image (from an icon pack or user file) beats an SF Symbol,
         // same precedence as tiles. Tinted images render white.
         var iconImage: CGImage?
-        if let path = knob.imagePath, let nsImage = NSImage(contentsOfFile: path) {
+        if let stored = knob.imagePath,
+           let path = IconPath.resolved(stored),
+           let nsImage = NSImage(contentsOfFile: path) {
             if knob.iconTint {
                 iconImage = tintedWhite(nsImage)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
             } else {
-                iconImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                iconImage = normalizedImage(nsImage).cgImage(forProposedRect: nil, context: nil, hints: nil)
             }
         } else if let symbol = knob.sfSymbol {
             iconImage = symbolImage(symbol, pointSize: 26)
@@ -218,17 +234,38 @@ enum TileRenderer {
         )
     }
 
-    /// Recolors a mono image (like a stroke SVG icon) to solid white,
-    /// preserving its alpha. Rasterizes at high resolution so small vector
-    /// icons (Lucide is 24x24) stay crisp when scaled onto a tile.
-    private static func tintedWhite(_ image: NSImage) -> NSImage? {
+    /// Re-rasterizes any loaded image (PNG or SVG) into a fixed 256pt
+    /// canvas, preserving aspect ratio. Needed before any fit-to-size math
+    /// runs: `NSImage(contentsOfFile:)` on an SVG with only a `viewBox`
+    /// (no explicit `width`/`height` attributes) can resolve `.size` to an
+    /// AppKit-internal default far larger than the actual artwork, and
+    /// `cgImage(forProposedRect: nil, ...)` then hands back a CGImage at
+    /// that inflated size. `drawFitted`/the knob icon scale both trust the
+    /// CGImage's raw width/height, so an inflated size makes the icon
+    /// render far smaller than intended, worse on knobs (smaller target
+    /// size) than tiles — exactly the reported symptom, and one that never
+    /// hits PNGs, since a PNG's pixel size is never ambiguous. Rasterizing
+    /// here first pins every image to the same known, correct target size
+    /// before that math ever runs.
+    private static func normalizedImage(_ image: NSImage) -> NSImage {
         let target: CGFloat = 256
         let aspect = image.size.height > 0 ? image.size.width / image.size.height : 1
         let size = aspect >= 1
             ? NSSize(width: target, height: target / aspect)
             : NSSize(width: target * aspect, height: target)
-        let out = NSImage(size: size, flipped: false) { rect in
+        return NSImage(size: size, flipped: false) { rect in
             image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+            return true
+        }
+    }
+
+    /// Recolors a mono image (like a stroke SVG icon) to solid white,
+    /// preserving its alpha. Rasterizes at high resolution so small vector
+    /// icons (Lucide is 24x24) stay crisp when scaled onto a tile.
+    private static func tintedWhite(_ image: NSImage) -> NSImage? {
+        let normalized = normalizedImage(image)
+        let out = NSImage(size: normalized.size, flipped: false) { rect in
+            normalized.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
             NSColor.white.set()
             rect.fill(using: .sourceAtop)
             return true
@@ -267,6 +304,110 @@ enum TileRenderer {
                  fontSize: 22, yOffset: CGFloat(canvas) * 0.42)
         drawText(clockDateFormatter.string(from: now), in: ctx, canvas: canvas,
                  fontSize: 12, yOffset: CGFloat(canvas) * 0.20)
+    }
+
+    /// Two labeled usage bars (CPU above RAM), sized for a 90x90 tile.
+    private static func drawSystemMeter(in ctx: CGContext, canvas: Int) {
+        let cpu = SystemMeter.cpuUsage()
+        let ram = SystemMeter.memoryUsage()
+        let s = CGFloat(canvas)
+        let barWidth = s - 24
+        let barX = (s - barWidth) / 2
+        let barHeight: CGFloat = 12
+
+        drawText("CPU \(Int(cpu * 100))%", in: ctx, canvas: canvas, fontSize: 11, yOffset: s * 0.62)
+        drawMeterBar(fraction: cpu, in: ctx, x: barX, y: s * 0.50, width: barWidth, height: barHeight)
+
+        drawText("RAM \(Int(ram * 100))%", in: ctx, canvas: canvas, fontSize: 11, yOffset: s * 0.28)
+        drawMeterBar(fraction: ram, in: ctx, x: barX, y: s * 0.16, width: barWidth, height: barHeight)
+    }
+
+    /// Two small pie charts, sized for the 60-wide knob strip: CPU above,
+    /// RAM below, each with its percentage underneath. A bar doesn't have
+    /// room to read as a bar at this width; a pie reads at a glance.
+    private static func drawCompactSystemMeter(in ctx: CGContext, width: Int, height: Int) {
+        let cpu = SystemMeter.cpuUsage()
+        let ram = SystemMeter.memoryUsage()
+        let w = CGFloat(width), h = CGFloat(height)
+
+        drawPieChart(fraction: cpu, in: ctx, center: CGPoint(x: w / 2, y: h * 0.78), radius: 13)
+        drawText("CPU \(Int(cpu * 100))%", in: ctx, canvas: width, height: height,
+                 fontSize: 9, yOffset: h * 0.56)
+
+        drawPieChart(fraction: ram, in: ctx, center: CGPoint(x: w / 2, y: h * 0.34), radius: 13)
+        drawText("RAM \(Int(ram * 100))%", in: ctx, canvas: width, height: height,
+                 fontSize: 9, yOffset: h * 0.12)
+    }
+
+    /// Fills clockwise from 12 o'clock as `fraction` rises from 0 to 1; red
+    /// past 85%, matching the danger convention the usage bars already use.
+    private static func drawPieChart(fraction: Double, in ctx: CGContext, center: CGPoint, radius: CGFloat) {
+        ctx.setFillColor(CGColor(gray: 1, alpha: 0.15))
+        ctx.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+
+        let clamped = max(0, min(1, fraction))
+        guard clamped > 0 else { return }
+
+        ctx.setFillColor(clamped > 0.85
+            ? CGColor(red: 0.95, green: 0.3, blue: 0.3, alpha: 1)
+            : CGColor(red: 0.3, green: 0.85, blue: 0.5, alpha: 1))
+
+        let steps = 60
+        let sweepSteps = max(1, Int(Double(steps) * clamped))
+        ctx.move(to: center)
+        for i in 0...sweepSteps {
+            let t = Double(i) / Double(steps)
+            let angle = CGFloat.pi / 2 - CGFloat(t) * 2 * .pi   // start at 12 o'clock, sweep clockwise
+            ctx.addLine(to: CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle)))
+        }
+        ctx.closePath()
+        ctx.fillPath()
+    }
+
+    /// A single usage bar (fills with how much is USED, so it reads red
+    /// when space is running low, same danger convention as the CPU/RAM
+    /// bars) plus the actual free amount as text, since "how much is free"
+    /// is what was actually asked for, not just a percentage.
+    private static func drawDiskSpace(in ctx: CGContext, canvas: Int, volumePath: String) {
+        let s = CGFloat(canvas)
+        guard let reading = DiskSpaceMeter.reading(forVolumeAt: volumePath) else {
+            drawText("No Data", in: ctx, canvas: canvas, fontSize: 12, yOffset: nil)
+            return
+        }
+        let barWidth = s - 24
+        let barX = (s - barWidth) / 2
+
+        drawText("DISK", in: ctx, canvas: canvas, fontSize: 11, yOffset: s * 0.62)
+        drawMeterBar(fraction: reading.usedFraction, in: ctx, x: barX, y: s * 0.50, width: barWidth, height: 12)
+        drawText(DiskSpaceMeter.formattedFree(reading.freeBytes), in: ctx, canvas: canvas,
+                  fontSize: 11, yOffset: s * 0.28)
+    }
+
+    /// A pie chart (used fraction) above the free-space amount, sized for
+    /// the 60-wide knob strip, same style as the CPU/RAM pies.
+    private static func drawCompactDiskSpace(in ctx: CGContext, width: Int, height: Int, volumePath: String) {
+        guard let reading = DiskSpaceMeter.reading(forVolumeAt: volumePath) else {
+            drawText("No Data", in: ctx, canvas: width, height: height, fontSize: 10, yOffset: nil)
+            return
+        }
+        let w = CGFloat(width), h = CGFloat(height)
+        drawPieChart(fraction: reading.usedFraction, in: ctx, center: CGPoint(x: w / 2, y: h * 0.60), radius: 16)
+        drawText(DiskSpaceMeter.formattedFree(reading.freeBytes), in: ctx, canvas: width, height: height,
+                  fontSize: 9, yOffset: h * 0.16)
+    }
+
+    private static func drawMeterBar(fraction: Double, in ctx: CGContext, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
+        let clamped = max(0, min(1, fraction))
+        let track = CGRect(x: x, y: y, width: width, height: height)
+        ctx.setFillColor(CGColor(gray: 1, alpha: 0.15))
+        ctx.fill(track)
+        ctx.setFillColor(clamped > 0.85
+            ? CGColor(red: 0.95, green: 0.3, blue: 0.3, alpha: 1)
+            : CGColor(red: 0.3, green: 0.85, blue: 0.5, alpha: 1))
+        ctx.fill(CGRect(x: x, y: y, width: width * clamped, height: height))
+        ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.4))
+        ctx.setLineWidth(1)
+        ctx.stroke(track)
     }
 
     private static func drawFitted(_ image: CGImage, in ctx: CGContext, canvas: Int, inset: CGFloat) {
