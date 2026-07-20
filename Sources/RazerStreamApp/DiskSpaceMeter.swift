@@ -20,8 +20,13 @@ enum DiskSpaceMeter {
             .volumeTotalCapacityKey,
         ]) else { return nil }
         guard let total = values.volumeTotalCapacity else { return nil }
-        let free = values.volumeAvailableCapacityForImportantUsage ?? 0
-        return Reading(freeBytes: free, totalBytes: Int64(total))
+        let totalBytes = Int64(total)
+        // "Important usage" free space is purgeable-inclusive (it matches what
+        // Finder reports as available), so it can exceed the raw total capacity
+        // it is paired against here; clamp to [0, total] so usedFraction stays
+        // in 0...1 and formattedFree never claims more free than the disk holds.
+        let free = min(max(values.volumeAvailableCapacityForImportantUsage ?? 0, 0), totalBytes)
+        return Reading(freeBytes: free, totalBytes: totalBytes)
     }
 
     /// Every mounted, user-visible volume; the boot volume ("/") always
@@ -40,8 +45,15 @@ enum DiskSpaceMeter {
             else { continue }
             result.append((name, url.path))
         }
-        if !result.contains(where: { $0.path == "/" }) {
-            result.insert(("Macintosh HD", "/"), at: 0)
+        // Boot volume ("/") always first, under its real display name — it may
+        // arrive anywhere in FileManager's order, or (rarely) not be browsable
+        // and get filtered out above, so resolve its name directly if missing.
+        if let idx = result.firstIndex(where: { $0.path == "/" }) {
+            result.insert(result.remove(at: idx), at: 0)
+        } else {
+            let rootName = (try? URL(fileURLWithPath: "/")
+                .resourceValues(forKeys: [.volumeNameKey]))?.volumeName ?? "Macintosh HD"
+            result.insert((rootName, "/"), at: 0)
         }
         return result
     }

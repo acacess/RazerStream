@@ -91,10 +91,9 @@ final class DeviceManager: ObservableObject {
         let timeout = TimeInterval(IdleDimming.minutes * 60)
         guard timeout > 0, Date().timeIntervalSince(lastInputAt) >= timeout else { return }
         isDimmed = true
-        // Cancel any in-flight full-brightness / full-LED push so dimming
-        // is not immediately undone by a late brightnessTask or pushTask.
-        brightnessTask?.cancel()
-        ledWriteTask?.cancel()
+        // Cancel any in-flight full-brightness / full-LED / full-page push so
+        // dimming is not immediately undone by a late writer.
+        cancelDeviceWrites()
         try? device.send(.setBrightness(Self.idleScreenBrightness))
         setButtonLEDs(device: device, page: store.resolvedCurrentPage, dimmed: true)
     }
@@ -106,8 +105,7 @@ final class DeviceManager: ObservableObject {
         lastInputAt = Date()
         guard isDimmed, let device, let store else { return }
         isDimmed = false
-        brightnessTask?.cancel()
-        ledWriteTask?.cancel()
+        cancelDeviceWrites()
         try? device.send(.setBrightness(store.activeProfile.brightness))
         setButtonLEDs(device: device, page: store.resolvedCurrentPage, dimmed: false)
         // Live tiles were paused while dimmed; refresh once on wake so the
@@ -131,6 +129,51 @@ final class DeviceManager: ObservableObject {
         isDimmed ? Self.idleScreenBrightness : (store?.activeProfile.brightness ?? 8)
     }
 
+    /// Cancels every in-flight device-write loop. The full-page push, the
+    /// brightness-only push, and the LED-only write all drive the same panel
+    /// over one serial line, so any new writer must pre-empt the others or a
+    /// stale loop can win the last write with the wrong brightness/LED scale.
+    private func cancelDeviceWrites() {
+        pushTask?.cancel()
+        brightnessTask?.cancel()
+        ledWriteTask?.cancel()
+    }
+
+    /// Paced button-LED write loop shared by every LED-writing path. Index 0 /
+    /// physical ID 7 is the device-managed status light and is never written.
+    /// Paced ~20ms apart: firing all SET_COLOR commands back to back overruns
+    /// the device's serial buffer and they get silently dropped. Honors Task
+    /// cancellation so a newer write path can pre-empt it mid-loop.
+    private func writeButtonLEDs(device: RazerStreamDevice, page: Page, scale: Double) async {
+        // Early-out to skip the whole paced loop on models without button LEDs;
+        // DeviceCommand.encode is the authoritative gate, this is just an
+        // optimization so we don't encode+throw 7 times per call.
+        guard device.model.capabilities.contains(.buttonLEDs) else { return }
+        for (i, button) in page.buttons.enumerated() where i > 0 {
+            if Task.isCancelled { return }
+            let (r, g, b) = Self.scaledRGB(fromHex: button.ledHex, scale: scale)
+            try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// On-screen rect for knob-strip zone `index`: 0–2 left strip (x=0),
+    /// 3–5 right strip. Only the original controller has knob strips, so the
+    /// geometry is the original panel's. Single source for the three write
+    /// paths (page push, single-zone refresh, self-test).
+    private func knobZoneRect(_ index: Int) -> (x: Int, y: Int, w: Int, h: Int) {
+        let x = index < 3 ? 0 : RazerStreamController.centerXOffset + RazerStreamController.centerWidth
+        let y = (index % 3) * 90
+        return (x, y, 60, 90)
+    }
+
+    /// Steps a brightness value one detent up or down, clamped to 0…maxBrightness.
+    private static func stepped(_ value: UInt8, up: Bool, by step: Int) -> UInt8 {
+        let next = up ? min(Int(maxBrightness), Int(value) + step)
+                      : max(0, Int(value) - step)
+        return UInt8(next)
+    }
+
     /// Scales every configurable button LED down to a faint glow (or back
     /// up to its configured color). Index 0 / physical ID 7 is always
     /// skipped, same as every other place that writes button LEDs, since
@@ -143,17 +186,9 @@ final class DeviceManager: ObservableObject {
     /// device's serial buffer and gets silently dropped. Cancelable via
     /// ledWriteTask so dim/wake and pushBrightness do not stack races.
     private func setButtonLEDs(device: RazerStreamDevice, page: Page, dimmed: Bool) {
-        guard device.model.capabilities.contains(.buttonLEDs) else { return }
         let scale = ledBrightnessScale * (dimmed ? Self.dimmedLEDFactor : 1)
         ledWriteTask?.cancel()
-        ledWriteTask = Task {
-            for (i, button) in page.buttons.enumerated() where i > 0 {
-                if Task.isCancelled { return }
-                let (r, g, b) = Self.scaledRGB(fromHex: button.ledHex, scale: scale)
-                try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
-                try? await Task.sleep(for: .milliseconds(20))
-            }
-        }
+        ledWriteTask = Task { await self.writeButtonLEDs(device: device, page: page, scale: scale) }
     }
 
     // MARK: - Live tiles (self-updating content: clock, CPU/RAM meter)
@@ -297,6 +332,7 @@ final class DeviceManager: ObservableObject {
             noteInput()
             if pressed, device?.model.capabilities.contains(.haptics) == true { HapticFeedback.trigger(on: device) }
             if id >= 1 && id <= 6 {
+                guard page.knobs.indices.contains(id - 1) else { return }
                 if pressed { run(page.knobs[id - 1].press) }
             } else if id >= 7 && id <= 14 {
                 handleButton(index: id - 7, pressed: pressed, page: page)
@@ -304,7 +340,7 @@ final class DeviceManager: ObservableObject {
 
         case .knobRotate(let id, let delta):
             noteInput()
-            guard id >= 1 && id <= 6 else { return }
+            guard id >= 1 && id <= 6, page.knobs.indices.contains(id - 1) else { return }
             let knob = page.knobs[id - 1]
             let now = Date()
             let sinceLast = lastKnobRotate[id].map { now.timeIntervalSince($0) } ?? .infinity
@@ -380,6 +416,7 @@ final class DeviceManager: ObservableObject {
     }
 
     private func handleButton(index: Int, pressed: Bool, page: Page) {
+        guard page.buttons.indices.contains(index) else { return }
         let button = page.buttons[index]
         switch button.mode {
         case .tap:
@@ -420,8 +457,8 @@ final class DeviceManager: ObservableObject {
     /// refreshes).
     private func pushTile(_ index: Int) {
         guard let device, let store else { return }
-        guard store.currentPage.tiles.indices.contains(index) else { return }
-        let tile = store.currentPage.tiles[index]
+        guard store.resolvedCurrentPage.tiles.indices.contains(index) else { return }
+        let tile = store.resolvedCurrentPage.tiles[index]
         let isOn = toggleStates[toggleKey(tile: index)] ?? false
         try? device.send(.setButtonImage(
             button: index,
@@ -436,10 +473,9 @@ final class DeviceManager: ObservableObject {
     private func pushKnobZone(_ index: Int) {
         guard let device, let store, store.resolvedCurrentPage.knobs.indices.contains(index) else { return }
         let knob = store.resolvedCurrentPage.knobs[index]
-        let x = index < 3 ? 0 : RazerStreamController.centerXOffset + RazerStreamController.centerWidth
-        let y = (index % 3) * 90
+        let r = knobZoneRect(index)
         try? device.send(.setDisplayImage(
-            display: .center, x: x, y: y, w: 60, h: 90,
+            display: .center, x: r.x, y: r.y, w: r.w, h: r.h,
             rgb565: TileRenderer.renderKnobZone(knob, index: index)
         ))
     }
@@ -458,29 +494,16 @@ final class DeviceManager: ObservableObject {
             let step = amount
             switch adjustment {
             case .brightnessUp, .brightnessDown:
-                let current = Int(store.activeProfile.brightness)
-                let next = adjustment == .brightnessUp
-                    ? min(Int(maxBrightness), current + step)
-                    : max(0, current - step)
-                store.updateActive { $0.brightness = UInt8(next) }
+                let up = adjustment == .brightnessUp
+                store.updateActive { $0.brightness = Self.stepped($0.brightness, up: up, by: step) }
             case .ledBrightnessUp, .ledBrightnessDown:
-                let current = Int(store.activeProfile.ledBrightness)
-                let next = adjustment == .ledBrightnessUp
-                    ? min(Int(maxBrightness), current + step)
-                    : max(0, current - step)
-                store.updateActive { $0.ledBrightness = UInt8(next) }
+                let up = adjustment == .ledBrightnessUp
+                store.updateActive { $0.ledBrightness = Self.stepped($0.ledBrightness, up: up, by: step) }
             case .bothBrightnessUp, .bothBrightnessDown:
-                let currentScreen = Int(store.activeProfile.brightness)
-                let currentLED = Int(store.activeProfile.ledBrightness)
-                let nextScreen = adjustment == .bothBrightnessUp
-                    ? min(Int(maxBrightness), currentScreen + step)
-                    : max(0, currentScreen - step)
-                let nextLED = adjustment == .bothBrightnessUp
-                    ? min(Int(maxBrightness), currentLED + step)
-                    : max(0, currentLED - step)
+                let up = adjustment == .bothBrightnessUp
                 store.updateActive {
-                    $0.brightness = UInt8(nextScreen)
-                    $0.ledBrightness = UInt8(nextLED)
+                    $0.brightness = Self.stepped($0.brightness, up: up, by: step)
+                    $0.ledBrightness = Self.stepped($0.ledBrightness, up: up, by: step)
                 }
             }
             self.pushBrightness()
@@ -491,15 +514,18 @@ final class DeviceManager: ObservableObject {
     /// redrawing all 12 tiles and 6 knob zones the way pushCurrentPage does.
     ///
     /// This matters beyond being wasteful: pushCurrentPage draws tiles, then
-    /// knob zones, then buttons last, and can take over a second end to end;
-    /// every subsequent call cancels whatever's still in flight. Turning a
-    /// knob continuously (the normal way to dial in a brightness level)
-    /// fires pushCurrentPage on every detent, so each turn was cancelling
-    /// the previous one before it ever reached the button-LED section —
-    /// screen brightness survived because it's sent first, but the LEDs
-    /// essentially never got written. Runs on its own task, independent of
-    /// pushTask, so a brightness change and a full page redraw don't cancel
-    /// each other.
+    /// knob zones, then buttons last, and can take over a second end to end.
+    /// Continuous brightness dialing routes here (not through pushCurrentPage),
+    /// so screen brightness and every button LED land promptly instead of the
+    /// LED write being cancelled before it is reached.
+    ///
+    /// Like every other write path it goes through cancelDeviceWrites first:
+    /// the full-page push also writes button LEDs at the end, at the scale it
+    /// captured when it started, so letting it run alongside a brightness
+    /// change would let that stale scale win the last LED write. During normal
+    /// brightness dialing no page push is in flight, so this only pre-empts the
+    /// rare page-change-then-immediately-dial overlap — a fair trade for LEDs
+    /// that always reflect the current level.
     func pushBrightness() {
         guard let device, let store else { return }
         let page = store.resolvedCurrentPage
@@ -508,17 +534,10 @@ final class DeviceManager: ObservableObject {
         let screenLevel = effectiveScreenBrightness
         let ledScale = effectiveLEDScale
 
-        brightnessTask?.cancel()
-        ledWriteTask?.cancel()
+        cancelDeviceWrites()
         brightnessTask = Task {
             try? device.send(.setBrightness(screenLevel))
-            for (i, button) in page.buttons.enumerated()
-            where i > 0 && device.model.capabilities.contains(.buttonLEDs) {
-                if Task.isCancelled { return }
-                let (r, g, b) = Self.scaledRGB(fromHex: button.ledHex, scale: ledScale)
-                try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
-                try? await Task.sleep(for: .milliseconds(20))
-            }
+            await self.writeButtonLEDs(device: device, page: page, scale: ledScale)
         }
     }
 
@@ -534,18 +553,15 @@ final class DeviceManager: ObservableObject {
             pushCurrentPage(choreography: choreography)
             return
         }
-        let profile = store.activeProfile
         let page = store.resolvedCurrentPage
         // Capture idle state for this push so a mid-push wake does not leave
         // half the LEDs at the wrong scale.
-        let dimmed = isDimmed
-        let screenLevel: UInt8 = dimmed ? Self.idleScreenBrightness : profile.brightness
-        let ledScale = ledBrightnessScale * (dimmed ? Self.dimmedLEDFactor : 1)
+        let screenLevel = effectiveScreenBrightness
+        let ledScale = effectiveLEDScale
 
         // Pace writes; blasting framebuffers back to back overruns the
         // device's serial buffer and nothing renders
-        pushTask?.cancel()
-        ledWriteTask?.cancel()
+        cancelDeviceWrites()
         pushTask = Task {
             if choreography {
                 await self.runLEDCascade(device: device, page: page)
@@ -568,10 +584,9 @@ final class DeviceManager: ObservableObject {
             // Knob zones; 0 to 2 left strip (x=0), 3 to 5 right strip (x=420)
             for (i, knob) in page.knobs.enumerated() where device.model.capabilities.contains(.knobs) {
                 if Task.isCancelled { return }
-                let x = i < 3 ? 0 : RazerStreamController.centerXOffset + RazerStreamController.centerWidth
-                let y = (i % 3) * 90
+                let r = self.knobZoneRect(i)
                 try? device.send(.setDisplayImage(
-                    display: .center, x: x, y: y, w: 60, h: 90,
+                    display: .center, x: r.x, y: r.y, w: r.w, h: r.h,
                     rgb565: TileRenderer.renderKnobZone(knob, index: i)
                 ))
                 try? await Task.sleep(for: .milliseconds(60))
@@ -579,14 +594,7 @@ final class DeviceManager: ObservableObject {
 
             // Physical button LEDs (device IDs 7 to 14). Index 0 / ID 7 is the
             // status light; the device manages it, never write it.
-            for (i, button) in page.buttons.enumerated()
-            where i > 0 && device.model.capabilities.contains(.buttonLEDs) {
-                if Task.isCancelled { return }
-                let (r, g, b) = Self.scaledRGB(fromHex: button.ledHex, scale: ledScale)
-                try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
-                try? await Task.sleep(for: .milliseconds(20))
-            }
-
+            await self.writeButtonLEDs(device: device, page: page, scale: ledScale)
         }
     }
 
@@ -620,8 +628,8 @@ final class DeviceManager: ObservableObject {
     /// triggered from the Device menu, toolbar, or menu bar.
     func testDevice() {
         guard let device, let store else { return }
-        let page = store.currentPage
-        pushTask?.cancel()
+        let page = store.resolvedCurrentPage
+        cancelDeviceWrites()
         pushTask = Task {
             try? device.send(.setBrightness(10))
             try? await Task.sleep(for: .milliseconds(40))
@@ -639,10 +647,9 @@ final class DeviceManager: ObservableObject {
             // Test cards on the six knob strips
             for i in 0..<page.knobs.count {
                 if Task.isCancelled { return }
-                let x = i < 3 ? 0 : RazerStreamController.centerXOffset + RazerStreamController.centerWidth
-                let y = (i % 3) * 90
+                let r = self.knobZoneRect(i)
                 try? device.send(.setDisplayImage(
-                    display: .center, x: x, y: y, w: 60, h: 90,
+                    display: .center, x: r.x, y: r.y, w: r.w, h: r.h,
                     rgb565: TileRenderer.renderKnobTestZone(index: i)
                 ))
                 try? await Task.sleep(for: .milliseconds(90))

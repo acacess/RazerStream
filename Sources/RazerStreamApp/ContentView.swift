@@ -315,8 +315,8 @@ private struct PageAccessoryBar: NSViewRepresentable {
     func makeNSView(context: Context) -> NSSegmentedControl {
         let control = NSSegmentedControl(
             images: [
-                NSImage(systemSymbolName: "plus", accessibilityDescription: "Add Page")!,
-                NSImage(systemSymbolName: "minus", accessibilityDescription: "Remove Selected Page")!,
+                NSImage(systemSymbolName: "plus", accessibilityDescription: "Add Page") ?? NSImage(),
+                NSImage(systemSymbolName: "minus", accessibilityDescription: "Remove Selected Page") ?? NSImage(),
             ],
             trackingMode: .momentary,
             target: context.coordinator,
@@ -436,6 +436,10 @@ extension ContentView {
                     .fill(Color.quantizedToTilePanel(hex: tile.colorHex))
                 if tile.liveContent == .clock {
                     clockFace()
+                } else if tile.liveContent == .systemMeter {
+                    systemMeterFace()
+                } else if tile.liveContent == .diskSpace {
+                    diskSpaceFace(volume: tile.diskSpaceVolume)
                 } else if let stored = tile.imagePath,
                           let path = IconPath.resolved(stored),
                           let img = NSImage(contentsOfFile: path) {
@@ -522,6 +526,82 @@ extension ContentView {
         }
     }
 
+    /// Mirrors TileRenderer's CPU/RAM meter tile in the app window, on the
+    /// same 2s cadence the device uses, so the preview doesn't sit blank while
+    /// the deck shows a live meter.
+    private func systemMeterFace() -> some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            VStack(spacing: 4) {
+                meterRow("CPU", SystemMeter.cpuUsage())
+                meterRow("RAM", SystemMeter.memoryUsage())
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+        }
+    }
+
+    /// Mirrors TileRenderer's disk-space meter tile in the app window.
+    private func diskSpaceFace(volume: String) -> some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let reading = DiskSpaceMeter.reading(forVolumeAt: volume)
+            VStack(spacing: 3) {
+                meterRow("DISK", reading?.usedFraction ?? 0)
+                Text(reading.map { DiskSpaceMeter.formattedFree($0.freeBytes) } ?? "No Data")
+                    .font(.system(size: 9))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+        }
+    }
+
+    /// A labeled percentage with a thin usage bar, mirroring the device
+    /// meter's green/red danger palette.
+    private func meterRow(_ label: String, _ fraction: Double) -> some View {
+        let clamped = min(1, max(0, fraction))
+        return VStack(spacing: 1) {
+            HStack(spacing: 4) {
+                Text(label).font(.system(size: 9, weight: .semibold))
+                Spacer(minLength: 2)
+                Text("\(Int(clamped * 100))%").font(.system(size: 9, weight: .semibold).monospacedDigit())
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.15))
+                    Capsule()
+                        .fill(clamped > 0.85 ? Color(red: 0.95, green: 0.3, blue: 0.3)
+                                             : Color(red: 0.3, green: 0.85, blue: 0.5))
+                        .frame(width: geo.size.width * clamped)
+                }
+            }
+            .frame(height: 4)
+        }
+    }
+
+    /// Compact CPU/RAM mirror for the narrow knob box (percentages only).
+    private func compactSystemMeterFace() -> some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            VStack(spacing: 1) {
+                Text("CPU \(Int(SystemMeter.cpuUsage() * 100))%").font(.system(size: 8, weight: .semibold))
+                Text("RAM \(Int(SystemMeter.memoryUsage() * 100))%").font(.system(size: 8, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+        }
+    }
+
+    /// Compact disk-space mirror for the narrow knob box.
+    private func compactDiskSpaceFace(volume: String) -> some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let reading = DiskSpaceMeter.reading(forVolumeAt: volume)
+            VStack(spacing: 1) {
+                Text("DISK").font(.system(size: 8, weight: .semibold))
+                Text(reading.map { DiskSpaceMeter.formattedFree($0.freeBytes) } ?? "—")
+                    .font(.system(size: 7))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+        }
+    }
+
     private func knobColumn(indices: [Int], page: Page) -> some View {
         VStack(spacing: 8) {
             ForEach(indices, id: \.self) { i in
@@ -530,6 +610,10 @@ extension ContentView {
                     Group {
                         if knob.liveContent == .clock {
                             compactClockFace()
+                        } else if knob.liveContent == .systemMeter {
+                            compactSystemMeterFace()
+                        } else if knob.liveContent == .diskSpace {
+                            compactDiskSpaceFace(volume: knob.diskSpaceVolume)
                         } else {
                             VStack(spacing: 4) {
                                 if let stored = knob.imagePath,
@@ -691,6 +775,10 @@ struct ActionEditor: View {
     @State private var param: String = ""
     @State private var pageIndex: Int = 0
     @State private var macroSteps: [MacroStep] = []
+    /// The last value syncOut wrote to `action`. Used to ignore the
+    /// onChange(of: action) that our own write triggers, so a field whose
+    /// round-trip isn't perfectly idempotent can't start a syncOut→syncIn loop.
+    @State private var lastSyncedOut: ControlAction?
 
     private var availableKinds: [Kind] {
         allowsMacro ? Kind.allCases : Kind.allCases.filter { $0 != .macro }
@@ -754,6 +842,9 @@ struct ActionEditor: View {
     }
 
     private func syncIn() {
+        // Ignore the onChange(of: action) our own syncOut just triggered;
+        // rebuilding editor state from it is redundant and risks a loop.
+        if action == lastSyncedOut { return }
         switch action {
         case .none:                kind = .none;       param = ""
         case .launchApp(let p):    kind = .launchApp;  param = p
@@ -826,6 +917,7 @@ struct ActionEditor: View {
         case .prevPage:   action = .prevPage
         case .showApp:    action = .showApp
         }
+        lastSyncedOut = action
     }
 }
 

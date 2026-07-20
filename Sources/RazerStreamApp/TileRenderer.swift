@@ -311,15 +311,8 @@ enum TileRenderer {
         let cpu = SystemMeter.cpuUsage()
         let ram = SystemMeter.memoryUsage()
         let s = CGFloat(canvas)
-        let barWidth = s - 24
-        let barX = (s - barWidth) / 2
-        let barHeight: CGFloat = 12
-
-        drawText("CPU \(Int(cpu * 100))%", in: ctx, canvas: canvas, fontSize: 11, yOffset: s * 0.62)
-        drawMeterBar(fraction: cpu, in: ctx, x: barX, y: s * 0.50, width: barWidth, height: barHeight)
-
-        drawText("RAM \(Int(ram * 100))%", in: ctx, canvas: canvas, fontSize: 11, yOffset: s * 0.28)
-        drawMeterBar(fraction: ram, in: ctx, x: barX, y: s * 0.16, width: barWidth, height: barHeight)
+        drawLabeledBar("CPU \(Int(cpu * 100))%", fraction: cpu, in: ctx, canvas: canvas, captionY: s * 0.62, barY: s * 0.50)
+        drawLabeledBar("RAM \(Int(ram * 100))%", fraction: ram, in: ctx, canvas: canvas, captionY: s * 0.28, barY: s * 0.16)
     }
 
     /// Two small pie charts, sized for the 60-wide knob strip: CPU above,
@@ -329,18 +322,25 @@ enum TileRenderer {
         let cpu = SystemMeter.cpuUsage()
         let ram = SystemMeter.memoryUsage()
         let w = CGFloat(width), h = CGFloat(height)
+        drawLabeledPie("CPU \(Int(cpu * 100))%", fraction: cpu, in: ctx, width: width, height: height,
+                       center: CGPoint(x: w / 2, y: h * 0.78), radius: 13, captionY: h * 0.56)
+        drawLabeledPie("RAM \(Int(ram * 100))%", fraction: ram, in: ctx, width: width, height: height,
+                       center: CGPoint(x: w / 2, y: h * 0.34), radius: 13, captionY: h * 0.12)
+    }
 
-        drawPieChart(fraction: cpu, in: ctx, center: CGPoint(x: w / 2, y: h * 0.78), radius: 13)
-        drawText("CPU \(Int(cpu * 100))%", in: ctx, canvas: width, height: height,
-                 fontSize: 9, yOffset: h * 0.56)
+    /// Usage past this fraction reads as "running low" and turns red.
+    private static let dangerThreshold = 0.85
 
-        drawPieChart(fraction: ram, in: ctx, center: CGPoint(x: w / 2, y: h * 0.34), radius: 13)
-        drawText("RAM \(Int(ram * 100))%", in: ctx, canvas: width, height: height,
-                 fontSize: 9, yOffset: h * 0.12)
+    /// Green when there's headroom, red past `dangerThreshold`. Single source
+    /// for the danger palette shared by the pie charts and the meter bars.
+    private static func usageColor(_ fraction: Double) -> CGColor {
+        fraction > dangerThreshold
+            ? CGColor(red: 0.95, green: 0.3, blue: 0.3, alpha: 1)
+            : CGColor(red: 0.3, green: 0.85, blue: 0.5, alpha: 1)
     }
 
     /// Fills clockwise from 12 o'clock as `fraction` rises from 0 to 1; red
-    /// past 85%, matching the danger convention the usage bars already use.
+    /// past the danger threshold, matching the usage bars.
     private static func drawPieChart(fraction: Double, in ctx: CGContext, center: CGPoint, radius: CGFloat) {
         ctx.setFillColor(CGColor(gray: 1, alpha: 0.15))
         ctx.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
@@ -348,9 +348,7 @@ enum TileRenderer {
         let clamped = max(0, min(1, fraction))
         guard clamped > 0 else { return }
 
-        ctx.setFillColor(clamped > 0.85
-            ? CGColor(red: 0.95, green: 0.3, blue: 0.3, alpha: 1)
-            : CGColor(red: 0.3, green: 0.85, blue: 0.5, alpha: 1))
+        ctx.setFillColor(usageColor(clamped))
 
         let steps = 60
         let sweepSteps = max(1, Int(Double(steps) * clamped))
@@ -374,11 +372,7 @@ enum TileRenderer {
             drawText("No Data", in: ctx, canvas: canvas, fontSize: 12, yOffset: nil)
             return
         }
-        let barWidth = s - 24
-        let barX = (s - barWidth) / 2
-
-        drawText("DISK", in: ctx, canvas: canvas, fontSize: 11, yOffset: s * 0.62)
-        drawMeterBar(fraction: reading.usedFraction, in: ctx, x: barX, y: s * 0.50, width: barWidth, height: 12)
+        drawLabeledBar("DISK", fraction: reading.usedFraction, in: ctx, canvas: canvas, captionY: s * 0.62, barY: s * 0.50)
         drawText(DiskSpaceMeter.formattedFree(reading.freeBytes), in: ctx, canvas: canvas,
                   fontSize: 11, yOffset: s * 0.28)
     }
@@ -391,9 +385,9 @@ enum TileRenderer {
             return
         }
         let w = CGFloat(width), h = CGFloat(height)
-        drawPieChart(fraction: reading.usedFraction, in: ctx, center: CGPoint(x: w / 2, y: h * 0.60), radius: 16)
-        drawText(DiskSpaceMeter.formattedFree(reading.freeBytes), in: ctx, canvas: width, height: height,
-                  fontSize: 9, yOffset: h * 0.16)
+        drawLabeledPie(DiskSpaceMeter.formattedFree(reading.freeBytes), fraction: reading.usedFraction,
+                       in: ctx, width: width, height: height,
+                       center: CGPoint(x: w / 2, y: h * 0.60), radius: 16, captionY: h * 0.16)
     }
 
     private static func drawMeterBar(fraction: Double, in ctx: CGContext, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
@@ -401,13 +395,27 @@ enum TileRenderer {
         let track = CGRect(x: x, y: y, width: width, height: height)
         ctx.setFillColor(CGColor(gray: 1, alpha: 0.15))
         ctx.fill(track)
-        ctx.setFillColor(clamped > 0.85
-            ? CGColor(red: 0.95, green: 0.3, blue: 0.3, alpha: 1)
-            : CGColor(red: 0.3, green: 0.85, blue: 0.5, alpha: 1))
+        ctx.setFillColor(usageColor(clamped))
         ctx.fill(CGRect(x: x, y: y, width: width * clamped, height: height))
         ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.4))
         ctx.setLineWidth(1)
         ctx.stroke(track)
+    }
+
+    /// A centered usage bar (12pt tall, 12pt side margins) with a caption
+    /// above it — the shared layout for the square-tile CPU/RAM/disk meters.
+    private static func drawLabeledBar(_ caption: String, fraction: Double, in ctx: CGContext, canvas: Int, captionY: CGFloat, barY: CGFloat) {
+        let s = CGFloat(canvas)
+        let barWidth = s - 24
+        drawText(caption, in: ctx, canvas: canvas, fontSize: 11, yOffset: captionY)
+        drawMeterBar(fraction: fraction, in: ctx, x: (s - barWidth) / 2, y: barY, width: barWidth, height: 12)
+    }
+
+    /// A usage pie with a caption below it — the shared layout for the narrow
+    /// knob-strip CPU/RAM/disk meters.
+    private static func drawLabeledPie(_ caption: String, fraction: Double, in ctx: CGContext, width: Int, height: Int, center: CGPoint, radius: CGFloat, captionY: CGFloat) {
+        drawPieChart(fraction: fraction, in: ctx, center: center, radius: radius)
+        drawText(caption, in: ctx, canvas: width, height: height, fontSize: 9, yOffset: captionY)
     }
 
     private static func drawFitted(_ image: CGImage, in ctx: CGContext, canvas: Int, inset: CGFloat) {
