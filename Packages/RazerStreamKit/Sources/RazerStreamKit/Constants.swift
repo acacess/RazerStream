@@ -26,15 +26,15 @@ public enum DeviceModel: String, CaseIterable, Codable, Sendable {
         case .streamControllerX: RazerStreamController.productIDX
         }
     }
-    public var displayWidth: Int { 480 }
-    public var displayHeight: Int { self == .streamControllerX ? 288 : 270 }
-    public var centerXOffset: Int { self == .streamControllerX ? 0 : 60 }
-    public var centerWidth: Int { self == .streamControllerX ? 480 : 360 }
-    public var keySize: Int { self == .streamControllerX ? 96 : 90 }
-    public var keyColumns: Int { self == .streamControllerX ? 5 : 4 }
-    public var keyRows: Int { 3 }
+    // Original-controller geometry is sourced from the RazerStreamController
+    // constants (single source of truth); only the streamControllerX-specific
+    // values are literals here.
+    public var centerXOffset: Int { self == .streamControllerX ? 0 : RazerStreamController.centerXOffset }
+    public var keySize: Int { self == .streamControllerX ? 96 : RazerStreamController.buttonSize }
+    public var keyColumns: Int { self == .streamControllerX ? 5 : RazerStreamController.buttonColumns }
+    public var keyRows: Int { RazerStreamController.buttonRows }
     public var keyCount: Int { keyColumns * keyRows }
-    public var knobCount: Int { self == .streamControllerX ? 0 : 6 }
+    public var knobCount: Int { self == .streamControllerX ? 0 : RazerStreamController.knobCount }
     public var physicalButtonCount: Int { self == .streamControllerX ? 0 : 8 }
     public var displayID: [UInt8] { RazerStreamController.displayID }
     public var capabilities: DeviceCapabilities {
@@ -42,13 +42,6 @@ public enum DeviceModel: String, CaseIterable, Codable, Sendable {
         case .streamController: [.touch, .knobs, .buttonLEDs, .haptics]
         case .streamControllerX: []
         }
-    }
-
-    public static func from(vendorID: UInt16, productID: UInt16) -> DeviceModel? {
-        guard vendorID == RazerStreamController.vendorID else { return nil }
-        if productID == RazerStreamController.productID { return .streamController }
-        if productID == RazerStreamController.productIDX { return .streamControllerX }
-        return nil
     }
 }
 

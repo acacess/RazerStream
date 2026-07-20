@@ -4,18 +4,18 @@ import XCTest
 final class DeviceCommandTests: XCTestCase {
 
     func testSetBrightnessEncoding() {
-        let (cmd, payload) = try! DeviceCommand.setBrightness(7).encode()
+        let (cmd, payload) = try! DeviceCommand.setBrightness(7).encode(for: .streamController)
         XCTAssertEqual(cmd, .setBrightness)
         XCTAssertEqual(payload, Data([0x07]), "Single byte — a 0x00 prefix blanks the panel")
     }
 
     func testSetBrightnessClamped() {
-        let (_, payload) = try! DeviceCommand.setBrightness(99).encode()
+        let (_, payload) = try! DeviceCommand.setBrightness(99).encode(for: .streamController)
         XCTAssertEqual(payload[0], maxBrightness, "Should clamp to maxBrightness")
     }
 
     func testSetButtonColor() {
-        let (cmd, payload) = try! DeviceCommand.setButtonColor(button: 3, r: 255, g: 128, b: 0).encode()
+        let (cmd, payload) = try! DeviceCommand.setButtonColor(button: 3, r: 255, g: 128, b: 0).encode(for: .streamController)
         XCTAssertEqual(cmd, .setColor)
         XCTAssertEqual(payload, Data([0x03, 255, 128, 0]))
     }
@@ -23,7 +23,7 @@ final class DeviceCommandTests: XCTestCase {
     func testButtonImageOffset() {
         // Button 4 is row=1, col=0 → x=60 (center offset), y=90
         let image = Data(repeating: 0, count: 90 * 90 * 2)
-        let (cmd, payload) = try! DeviceCommand.setButtonImage(button: 4, rgb565: image).encode()
+        let (cmd, payload) = try! DeviceCommand.setButtonImage(button: 4, rgb565: image).encode(for: .streamController)
         XCTAssertEqual(cmd, .frameBuffer)
         // payload[0..1] = display ID "\0M", then x(2), y(2), w(2), h(2)
         XCTAssertEqual(payload[0], 0x00)
@@ -35,19 +35,19 @@ final class DeviceCommandTests: XCTestCase {
     }
 
     func testVibrateEncoding() {
-        let (cmd, payload) = try! DeviceCommand.vibrate(.short).encode()
+        let (cmd, payload) = try! DeviceCommand.vibrate(.short).encode(for: .streamController)
         XCTAssertEqual(cmd, .setVibration)
         XCTAssertEqual(payload, Data([Haptic.short.rawValue]))
     }
 
     func testRequestVersion() {
-        let (cmd, payload) = try! DeviceCommand.requestVersion.encode()
+        let (cmd, payload) = try! DeviceCommand.requestVersion.encode(for: .streamController)
         XCTAssertEqual(cmd, .version)
         XCTAssertTrue(payload.isEmpty)
     }
 
     func testReset() {
-        let (cmd, _) = try! DeviceCommand.reset.encode()
+        let (cmd, _) = try! DeviceCommand.reset.encode(for: .streamController)
         XCTAssertEqual(cmd, .reset)
     }
 
@@ -67,25 +67,11 @@ final class DeviceCommandTests: XCTestCase {
     }
 
     func testStreamControllerXInputIDs() {
+        // Single source of truth for the raw button ID → logical key index map.
         XCTAssertEqual(RazerStreamDevice.streamControllerXKeyIndex(forRawButtonID: 0x1B), 0)
         XCTAssertEqual(RazerStreamDevice.streamControllerXKeyIndex(forRawButtonID: 0x29), 14)
         XCTAssertNil(RazerStreamDevice.streamControllerXKeyIndex(forRawButtonID: 0x1A))
-
-        guard case .keyPress(let first, let firstPressed)? = DeviceEvent.streamControllerXKeyEvent(
-            rawButtonID: 0x1B, pressed: true
-        ) else {
-            return XCTFail("Expected an X key press event")
-        }
-        XCTAssertEqual(first, 0)
-        XCTAssertTrue(firstPressed)
-
-        guard case .keyPress(let last, let lastPressed)? = DeviceEvent.streamControllerXKeyEvent(
-            rawButtonID: 0x29, pressed: false
-        ) else {
-            return XCTFail("Expected an X key release event")
-        }
-        XCTAssertEqual(last, 14)
-        XCTAssertFalse(lastPressed)
+        XCTAssertNil(RazerStreamDevice.streamControllerXKeyIndex(forRawButtonID: 0x2A))
     }
 
     func testStreamControllerXRejectsUnsupportedOutput() {

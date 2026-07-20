@@ -45,19 +45,3 @@ extension DeviceEvent: CustomStringConvertible {
         }
     }
 }
-
-// MARK: - Button → grid coordinate helpers
-
-public extension DeviceEvent {
-    static func streamControllerXKeyEvent(rawButtonID: Int, pressed: Bool) -> DeviceEvent? {
-        guard let index = RazerStreamDevice.streamControllerXKeyIndex(forRawButtonID: rawButtonID) else {
-            return nil
-        }
-        return .keyPress(index: index, pressed: pressed)
-    }
-
-    static func gridPosition(forKey index: Int, model: DeviceModel) -> (col: Int, row: Int)? {
-        guard index >= 0 && index < model.keyCount else { return nil }
-        return (col: index % model.keyColumns, row: index / model.keyColumns)
-    }
-}

@@ -31,7 +31,7 @@ public enum DeviceCommandError: Error, LocalizedError, Sendable {
 
 extension DeviceCommand {
     /// Returns (command byte, payload bytes) for the protocol frame.
-    func encode(for model: DeviceModel = .streamController) throws -> (Command, Data) {
+    func encode(for model: DeviceModel) throws -> (Command, Data) {
         switch self {
 
         case .setBrightness(let level):
@@ -41,6 +41,10 @@ extension DeviceCommand {
             return (.setBrightness, Data([clamped]))
 
         case .setButtonColor(let btn, let r, let g, let b):
+            // Authoritative capability gate. App-side callers that pre-check
+            // .buttonLEDs (the paced LED loops) do so only to skip wasted work,
+            // not for safety — some senders (e.g. DeviceManager's toggle-LED
+            // path) don't pre-check at all and rely on this guard. Keep it.
             guard model.capabilities.contains(.buttonLEDs) else {
                 throw DeviceCommandError.unsupported(model, "Button LEDs")
             }
@@ -68,6 +72,18 @@ extension DeviceCommand {
             ))
 
         case .setDisplayImage(_, let x, let y, let w, let h, let rgb565):
+            // Match setButtonImage's guarantees: negative/overflowing geometry
+            // would trap in UInt16(...) inside imagePayload, and a mismatched
+            // buffer would ship a malformed frame. Validate before encoding.
+            guard x >= 0, y >= 0, w > 0, h > 0,
+                  x <= Int(UInt16.max), y <= Int(UInt16.max),
+                  w <= Int(UInt16.max), h <= Int(UInt16.max) else {
+                throw DeviceCommandError.unsupported(model, "Display region (\(x), \(y), \(w)×\(h))")
+            }
+            let expected = w * h * 2
+            guard rgb565.count == expected else {
+                throw DeviceCommandError.invalidImageSize(expected: expected, actual: rgb565.count)
+            }
             return (.frameBuffer, Self.imagePayload(
                 x: x, y: y, w: w, h: h,
                 displayID: model.displayID,
@@ -75,6 +91,7 @@ extension DeviceCommand {
             ))
 
         case .vibrate(let haptic):
+            // Authoritative capability gate; see setButtonColor above.
             guard model.capabilities.contains(.haptics) else {
                 throw DeviceCommandError.unsupported(model, "Haptics")
             }

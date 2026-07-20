@@ -68,11 +68,6 @@ public final class SerialTransport: @unchecked Sendable {
         try findDevice(vendorID: model.vendorID, productID: model.productID)
     }
 
-    /// Returns all connected /dev/cu.* paths that match any Razer Stream Controller PID.
-    public static func listDevices() throws -> [String] {
-        try discoverDevices().map(\.path)
-    }
-
     // MARK: - Open / Close
 
     // Separate descriptors for read and write, mirroring the proven-working
@@ -82,6 +77,7 @@ public final class SerialTransport: @unchecked Sendable {
     private var readFD: Int32 = -1
     private var writeFD: Int32 = -1
     private var readThread: Thread?
+    private var readThreadFinished: DispatchSemaphore?
     private var keepReading = false
 
     /// Opens the serial port (separate read and write descriptors) and
@@ -128,18 +124,35 @@ public final class SerialTransport: @unchecked Sendable {
     }
 
     public func close() {
-        let descriptors = stateLock.withLock { () -> (read: Int32, write: Int32) in
+        let (descriptors, thread, finished) = stateLock.withLock {
+            () -> ((read: Int32, write: Int32), Thread?, DispatchSemaphore?) in
             keepReading = false
             let descriptors = (readFD, writeFD)
             readFD = -1
             writeFD = -1
-            return descriptors
+            return (descriptors, readThread, readThreadFinished)
         }
         if descriptors.read >= 0 {
             Darwin.close(descriptors.read)   // unblocks any pending read()
         }
         if descriptors.write >= 0 {
             Darwin.close(descriptors.write)
+        }
+
+        // Wait for the read thread to actually exit before returning, so a
+        // stale thread can't survive into the next open()/reconnect. Skip the
+        // join when close() is being called *from* the read thread itself
+        // (via onDisconnect) — a thread can't wait on its own completion.
+        if let thread, let finished, Thread.current !== thread {
+            // The read thread only takes stateLock briefly (readingState);
+            // we hold no lock here, so it can finish and signal.
+            _ = finished.wait(timeout: .now() + 2)
+            stateLock.withLock {
+                if readThread === thread {
+                    readThread = nil
+                    readThreadFinished = nil
+                }
+            }
         }
     }
 
@@ -156,7 +169,11 @@ public final class SerialTransport: @unchecked Sendable {
 
         let debug = ProcessInfo.processInfo.environment["RSTREAM_DEBUG"] != nil
         stateLock.withLock { keepReading = true }
+        // Signaled when the read thread exits, so close() can join it. Captured
+        // locally by the thread body so it survives the property being cleared.
+        let finished = DispatchSemaphore(value: 0)
         let thread = Thread { [weak self] in
+            defer { finished.signal() }
             var buf = [UInt8](repeating: 0, count: 4096)
             if debug { print("[read-thread] started, fd=\(self?.readingState().fd ?? -99)") }
             var zeroReads = 0
@@ -197,8 +214,11 @@ public final class SerialTransport: @unchecked Sendable {
         }
         thread.name = "com.razerstream.serial-read"
         thread.qualityOfService = .userInteractive
+        stateLock.withLock {
+            readThread = thread
+            readThreadFinished = finished
+        }
         thread.start()
-        stateLock.withLock { readThread = thread }
     }
 
     // MARK: - Write
