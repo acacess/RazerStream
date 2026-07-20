@@ -43,7 +43,7 @@ extension DeviceCommand {
         case .setButtonColor(let btn, let r, let g, let b):
             // Authoritative capability gate. App-side callers that pre-check
             // .buttonLEDs (the paced LED loops) do so only to skip wasted work,
-            // not for safety — some senders (e.g. DeviceManager's toggle-LED
+            // not for safety; some senders (e.g. DeviceManager's toggle-LED
             // path) don't pre-check at all and rely on this guard. Keep it.
             guard model.capabilities.contains(.buttonLEDs) else {
                 throw DeviceCommandError.unsupported(model, "Button LEDs")

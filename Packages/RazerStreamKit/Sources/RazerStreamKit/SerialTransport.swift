@@ -142,7 +142,7 @@ public final class SerialTransport: @unchecked Sendable {
         // Wait for the read thread to actually exit before returning, so a
         // stale thread can't survive into the next open()/reconnect. Skip the
         // join when close() is being called *from* the read thread itself
-        // (via onDisconnect) — a thread can't wait on its own completion.
+        // (via onDisconnect); a thread can't wait on its own completion.
         if let thread, let finished, Thread.current !== thread {
             // The read thread only takes stateLock briefly (readingState);
             // we hold no lock here, so it can finish and signal.
