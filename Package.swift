@@ -25,5 +25,9 @@ let package = Package(
             dependencies: [.product(name: "RazerStreamKit", package: "RazerStreamKit")],
             path: "Sources/RazerStreamApp"
         ),
+        .testTarget(
+            name: "RazerStreamAppTests",
+            dependencies: ["RazerStreamApp"]
+        ),
     ]
 )

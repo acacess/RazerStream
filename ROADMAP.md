@@ -46,8 +46,11 @@ polish, notch-style HUD confirmations.
 1. [x] LED cascade on connect: sweep buttons 2 through 8 in a color wave right
    after the tile sweep finishes; doubles as a hardware self-test of every LED
 2. [x] Brightness fade-in on connect instead of a hard jump (shipped v1.4.1)
-3. [x] Haptic tick when a page finishes loading, but only on an actual page
-   change, not every redraw (shipped v1.4.1)
+3. Haptic tick when a page finishes loading. Shipped in v1.4.1, pulled in
+   v1.4.2: it fired well after the page had already visibly finished
+   drawing (only after the whole button-LED loop completed), which read as
+   late and pointless rather than as confirmation. Not worth re-attempting
+   without fixing the timing, and not a priority.
 4. [x] Same cascade runs on demand from the menu bar as "Test device"
 
 ## Track 3: Open source release
@@ -88,7 +91,8 @@ forks and sends pull requests; nothing about his workflow changes.
      Finder double-click-to-open, since that needs document-based app
      plumbing beyond what a Settings-panel export/import needed
    - Elgato Stream Deck: .streamDeckProfile is a zip of manifest JSON plus
-     button images; map 15-key layouts onto our 12 tiles with a review step
+     button images; import only into an explicitly matching device model,
+     without automatic 12-key/15-key layout conversion
    - Loupedeck 6.3: import what we can parse from local profile storage so
      refugees from the dead app keep their muscle memory
 3. Icon libraries beyond SF Symbols (shipped in v1.1.0)
@@ -97,21 +101,42 @@ forks and sends pull requests; nothing about his workflow changes.
    - User icon packs: point the app at any folder of PNG/SVG files and it
      becomes a searchable library tab; this also covers Stream Deck icon packs
    - License text shipped with each bundled pack
-4. Live tiles: [x] clock (shipped v1.1.0); still open: now playing with album
-   art, CPU/RAM meter, calendar next-up; refresh loop redraws only dirty tiles
+4. Live tiles: [x] clock (shipped v1.1.0), [x] CPU/RAM meter (shipped
+   v1.4.1; two bars on a tile, compact text on a knob strip, refreshes every
+   2 seconds via the standard Mach host APIs, no private frameworks), [x]
+   disk free space (shipped v1.4.5; a selectable mounted volume, defaulting
+   to the boot drive, via the standard URL resource-values API; rides the
+   existing once-a-minute clock refresh rather than a new fast timer, since
+   free space doesn't change quickly). Knob-strip renderings for CPU/RAM
+   and Disk Space switched from text-only to small pie charts in v1.4.6
+   (CPU above RAM; a single pie above the free-space text for Disk Space),
+   verified by rendering actual output to a PNG and inspecting it before
+   shipping, not just checking it compiled. Still open: now playing with
+   album art, calendar next-up; refresh loop redraws only dirty tiles
 5. [x] Haptics: vibrate patterns per action type (shipped v1.4.0); fires on
    button/knob press and touch, plus a Settings > Haptics tab with a pattern
    picker and test button
-6. [x] Touch gestures: two-finger swipe on the screen switches pages (shipped
-   v1.4.1); known limitation, the swipe's starting touches can also fire
-   whatever tile actions are under each finger, since a touch's action fires
-   on press-down same as any other tap
+6. Touch gestures: two-finger swipe on the screen switches pages. Shipped in
+   v1.4.1, pulled in v1.4.2: the physical bezel ridges around the
+   touchscreen make a real two-finger swipe an unpleasant gesture on this
+   hardware, independent of the software (and the known limitation, that a
+   swipe's starting touches could also fire whatever tile actions are under
+   each finger, never got resolved either). Not worth revisiting unless the
+   hardware ergonomics issue itself has a workaround.
 7. [x] Knob acceleration: fast turns scale the action, volume/brightness step
    3x instead of 1x on quick consecutive turns (shipped v1.4.1)
 8. [x] Device sleep: dim after N minutes idle, wake on any input; off by
-   default, Settings > Device > "Dim after inactivity" (shipped v1.4.1)
+   default, Settings > Device > "Dim after inactivity" (shipped v1.4.1).
+   Extended in v1.4.2 to also dim the 7 configurable button LEDs (to ~12%
+   of their configured color) alongside the screen, restoring both on the
+   next input; the status light (button 7 / physical ID 7) is never
+   touched by this app at all regardless of idle state, so it stays lit at
+   its own device-managed brightness as a constant connection indicator.
 9. Webhooks and Home Assistant/MQTT actions
-10. Plugin API: action providers as separate processes or scripts. Concrete
+10. [x] Multi-action macros: `ControlAction.sequence([MacroStep])` with
+    per-step delay; action picker kind Macro; nested sequences flattened
+    at play time; empty steps skipped (shipped v1.5.0)
+11. Plugin API: action providers as separate processes or scripts. Concrete
     requirements from a real use case (r/loupedeck, u/Cuica, 2026-07-16; a
     Jellyfin media-player controller, migrating off a custom Loupedeck C#
     plugin):
@@ -148,6 +173,73 @@ forks and sends pull requests; nothing about his workflow changes.
    state that fights RazerStream. Worth an explicit test and a README/FAQ
    note once answered, since it's clearly a common worry for people coming
    from the dead app.
+3. From a v1.4.0 installer, filed as GitHub issues plus direct feedback
+   (2026-07-18):
+   - [x] Mouse scroll knob presets (shipped after 1.5.1): vertical and
+     horizontal scroll as KnobRotationMode entries, plus Scroll Up/Down/
+     Left/Right and Mouse Click as assignable actions (press a scroll knob
+     to click). CGEvent line scroll; respects knob acceleration and the
+     global handedness setting.
+   - [x] LED button brightness as a knob rotation preset, shipped v1.4.3:
+     Profile gained a persistent `ledBrightness` level (0...10, same
+     convention as screen brightness), a new Button LED Brightness entry
+     in the knob Rotation picker (and as an assignable action generally),
+     and a matching Settings > Device slider. All four LED-writing sites
+     (page push, toggle-button state, the idle-dim/wake pair, and the
+     connect LED cascade's settle step) scale by this level; idle dimming
+     multiplies further on top of it rather than overriding it. Fixed in
+     v1.4.3 too: idle dimming's LED writes had no pacing between the 7
+     SET_COLOR commands, which the device's serial buffer silently drops
+     without ~20ms spacing; the Settings slider path already paced
+     correctly (via pushCurrentPage), which is what made this fixable
+     without guessing.
+   - [x] Combined "Screen + LED Brightness" knob preset, shipped v1.4.4: one
+     knob can now step both brightness levels together in a single turn
+     (new `.bothBrightnessUp/Down` ControlAction), instead of needing two
+     separate knobs. First real case of "one control does two device
+     things at once"; not a general macro system, just a dedicated action.
+   - [x] Real bug fixed in v1.4.7: turning a knob assigned to LED Brightness
+     or Screen + LED Brightness silently never reached the LEDs, while
+     Screen Brightness alone worked fine. Root cause: all three routed
+     through `pushCurrentPage()`, which redraws tiles, then knob zones,
+     then buttons last, over a second end to end; every subsequent knob
+     detent cancels whatever push was still in flight. Screen brightness
+     is sent as the very first command, so it survived; button LEDs, drawn
+     last, essentially never did, since continuously turning a knob (the
+     normal way to dial one in) retriggers pushCurrentPage on every tick.
+     Added `pushBrightness()`, a dedicated lightweight push (just
+     setBrightness + button colors, no tile/knob redraw) on its own task,
+     used by both the knob presets and the Settings sliders now.
+   - [x] Can't add or delete pages (GitHub #1): the sidebar +/- accessory
+     bar lived in a `safeAreaInset` that could end up clipped or invisible
+     on some window sizes and macOS layout passes. Fixed in v1.4.72 by
+     moving a genuine NSSegmentedControl (.separated) to the top of the
+     sidebar, above the page list, so it is always on screen. Context-menu
+     delete on a page row remains as a fallback.
+   - Custom SVG icons from a user library rendering too small (GitHub #2,
+     worse on knobs than tiles): a size-normalization path landed in the
+     1.4.7 line; still wants confirmation on the reporter's macOS version
+     (26.5.2) since this dev machine could not reproduce the original size
+     resolution failure. Open for the next bug-fix pass if still reported.
+   - [x] Multi-action macros (shipped v1.5.0): `ControlAction.sequence`
+     of `MacroStep` (leaf action + delayAfterMs). Editor is Macro in the
+     action picker; steps reuse the same action editor with nesting blocked.
+     Playback flattens any nested sequences, skips `.none` steps, keeps going
+     on leaf failures, and runs delays off the device event pump via Task.
+     Not a full keyboard stream recorder; multi-chord is N keystroke steps.
+   - Default/application profiles with their own pages, replacing
+     page-switching as the way "mapped apps" work: instead of one profile
+     with app-switching mapping bundle IDs to pages within it, each app
+     would get its own full profile. Overlaps with Track 4 item 1
+     (app-switching pages, already shipped) and the deferred Track 1
+     profile-management UI; whether to extend the existing page-per-app
+     model or actually add profile-per-app is a real design fork, not
+     picked yet.
+   - Context, from the same feedback: "Logitech and Loupedeck are getting
+     more aggressive blocking this device... if you have Logi Options+
+     installed" — worth keeping in mind for the open uninstall-coexistence
+     question above; may not be a RazerStream-side fix at all if it's
+     Logi Options+ actively interfering rather than just port contention.
 
 ## Track 5: Other platforms (community owned)
 

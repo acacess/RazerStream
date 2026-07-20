@@ -5,6 +5,7 @@ import Carbon.HIToolbox
 // Executes ControlActions on the Mac. Page-navigation actions are routed back
 // to the caller via `pageHandler` since they mutate app state, not system state.
 
+@MainActor
 enum ActionEngine {
 
     enum PageNav { case goto(Int), next, prev }
@@ -12,16 +13,136 @@ enum ActionEngine {
     // Device brightness lives on the profile, not the system, so it routes
     // back through the same closure pattern as page navigation rather than
     // being handled inline here.
-    enum DeviceAdjustment { case brightnessUp, brightnessDown }
+    enum DeviceAdjustment {
+        case brightnessUp, brightnessDown
+        case ledBrightnessUp, ledBrightnessDown
+        case bothBrightnessUp, bothBrightnessDown
+    }
 
     static func perform(
         _ action: ControlAction,
         amount: Int = 1,
-        pageHandler: (PageNav) -> Void = { _ in },
-        deviceHandler: (DeviceAdjustment, Int) -> Void = { _, _ in }
+        pageHandler: @escaping (PageNav) -> Void = { _ in },
+        deviceHandler: @escaping (DeviceAdjustment, Int) -> Void = { _, _ in }
     ) {
         switch action {
-        case .none:
+        case .sequence(let steps):
+            // Scheduled on the main queue so AppKit work and the DeviceManager
+            // handlers stay on the same thread they already use. Delays use
+            // asyncAfter rather than Task/await to avoid Swift 6 sending
+            // diagnostics on non-Sendable handler closures from @MainActor.
+            runSequence(
+                steps,
+                amount: amount,
+                pageHandler: pageHandler,
+                deviceHandler: deviceHandler
+            )
+
+        default:
+            performImmediate(
+                action,
+                amount: amount,
+                pageHandler: pageHandler,
+                deviceHandler: deviceHandler
+            )
+        }
+    }
+
+    /// Holds page/device handlers across delayed main-queue hops. Always
+    /// invoked on the main queue (same as DeviceManager), so @unchecked
+    /// Sendable is the honest escape hatch Swift 6 needs for non-Sendable
+    /// escaping closures scheduled with DispatchQueue.main.asyncAfter.
+    private final class MacroContext: @unchecked Sendable {
+        let amount: Int
+        let pageHandler: (PageNav) -> Void
+        let deviceHandler: (DeviceAdjustment, Int) -> Void
+        let steps: [MacroStep]
+
+        init(
+            steps: [MacroStep],
+            amount: Int,
+            pageHandler: @escaping (PageNav) -> Void,
+            deviceHandler: @escaping (DeviceAdjustment, Int) -> Void
+        ) {
+            self.steps = steps
+            self.amount = amount
+            self.pageHandler = pageHandler
+            self.deviceHandler = deviceHandler
+        }
+    }
+
+    /// Runs macro steps in order with their delays. Nested `.sequence` steps
+    /// are flattened so a malformed profile cannot recurse forever. Failures
+    /// in individual steps are logged by the leaf handlers and the rest of
+    /// the macro continues (v1 policy: keep going).
+    private static func runSequence(
+        _ steps: [MacroStep],
+        amount: Int,
+        pageHandler: @escaping (PageNav) -> Void,
+        deviceHandler: @escaping (DeviceAdjustment, Int) -> Void
+    ) {
+        let flat = flattenSteps(steps)
+        guard !flat.isEmpty else { return }
+        let context = MacroContext(
+            steps: flat,
+            amount: amount,
+            pageHandler: pageHandler,
+            deviceHandler: deviceHandler
+        )
+        scheduleStep(index: 0, context: context)
+    }
+
+    private static func scheduleStep(index: Int, context: MacroContext) {
+        guard index < context.steps.count else { return }
+        let step = context.steps[index]
+        performImmediate(
+            step.action,
+            amount: context.amount,
+            pageHandler: context.pageHandler,
+            deviceHandler: context.deviceHandler
+        )
+        let next = index + 1
+        guard next < context.steps.count else { return }
+        let delay = TimeInterval(step.delayAfterMs) / 1000.0
+        if delay > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                scheduleStep(index: next, context: context)
+            }
+        } else {
+            // Bounce to the next runloop turn so a long chain of
+            // zero-delay steps cannot starve input handling.
+            DispatchQueue.main.async {
+                scheduleStep(index: next, context: context)
+            }
+        }
+    }
+
+    /// Expands nested sequences into a single ordered list of leaf steps.
+    private static func flattenSteps(_ steps: [MacroStep]) -> [MacroStep] {
+        var out: [MacroStep] = []
+        for step in steps {
+            if case .sequence(let nested) = step.action {
+                out.append(contentsOf: flattenSteps(nested))
+            } else if case .none = step.action {
+                // Skip empty steps so a half-edited macro doesn't pause on blanks.
+                continue
+            } else {
+                out.append(step)
+            }
+        }
+        return out
+    }
+
+    /// Single non-sequence action. Callers that need macros use `perform`.
+    private static func performImmediate(
+        _ action: ControlAction,
+        amount: Int,
+        pageHandler: (PageNav) -> Void,
+        deviceHandler: (DeviceAdjustment, Int) -> Void
+    ) {
+        switch action {
+        case .none, .sequence:
+            // .sequence should never reach here; flatten/perform routes it.
             break
 
         case .launchApp(let path):
@@ -69,12 +190,27 @@ enum ActionEngine {
             if hasAccessibility { sendMediaKey(7) }   // NX_KEYTYPE_MUTE
             else { runAppleScript("set volume output muted (not (output muted of (get volume settings)))") }
 
+        case .mouseScrollUp:
+            sendScroll(vertical: Int32(amount), horizontal: 0)
+        case .mouseScrollDown:
+            sendScroll(vertical: -Int32(amount), horizontal: 0)
+        case .mouseScrollLeft:
+            sendScroll(vertical: 0, horizontal: -Int32(amount))
+        case .mouseScrollRight:
+            sendScroll(vertical: 0, horizontal: Int32(amount))
+        case .mouseClick:
+            sendMouseClick()
+
         case .gotoPage(let p): pageHandler(.goto(p))
         case .nextPage:        pageHandler(.next)
         case .prevPage:        pageHandler(.prev)
 
         case .brightnessUp:   deviceHandler(.brightnessUp, amount)
         case .brightnessDown: deviceHandler(.brightnessDown, amount)
+        case .ledBrightnessUp:   deviceHandler(.ledBrightnessUp, amount)
+        case .ledBrightnessDown: deviceHandler(.ledBrightnessDown, amount)
+        case .bothBrightnessUp:   deviceHandler(.bothBrightnessUp, amount)
+        case .bothBrightnessDown: deviceHandler(.bothBrightnessDown, amount)
 
         case .showApp:
             // Reopens the window if it was closed, or fronts it if open;
@@ -158,6 +294,52 @@ enum ActionEngine {
         }
         post(down: true)
         post(down: false)
+    }
+
+    /// Posts a scroll-wheel event. Positive `vertical` scrolls up (content
+    /// moves down); positive `horizontal` scrolls right. Line units so each
+    /// knob detent is one discrete step; `amount` multiplies for fast turns.
+    /// Requires Accessibility, same as keystrokes.
+    private static func sendScroll(vertical: Int32, horizontal: Int32) {
+        guard hasAccessibility else {
+            NSLog("Scroll skipped: Accessibility permission not granted")
+            return
+        }
+        let src = CGEventSource(stateID: .hidSystemState)
+        // wheelCount 2 so both axes are valid; unused axis is 0.
+        guard let event = CGEvent(
+            scrollWheelEvent2Source: src,
+            units: .line,
+            wheelCount: 2,
+            wheel1: vertical,
+            wheel2: horizontal,
+            wheel3: 0
+        ) else {
+            NSLog("Scroll: failed to create CGEvent")
+            return
+        }
+        event.post(tap: .cghidEventTap)
+    }
+
+    /// Left-clicks at the current cursor position. Useful as a knob press
+    /// alongside scroll rotation. Requires Accessibility.
+    private static func sendMouseClick() {
+        guard hasAccessibility else {
+            NSLog("Mouse click skipped: Accessibility permission not granted")
+            return
+        }
+        let loc = NSEvent.mouseLocation
+        // AppKit y is bottom-up; CGEvent is top-down.
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(loc, $0.frame, false) })
+                ?? NSScreen.main else { return }
+        let cgPoint = CGPoint(x: loc.x, y: screen.frame.maxY - loc.y)
+        let src = CGEventSource(stateID: .hidSystemState)
+        let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown,
+                           mouseCursorPosition: cgPoint, mouseButton: .left)
+        let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp,
+                         mouseCursorPosition: cgPoint, mouseButton: .left)
+        down?.post(tap: .cghidEventTap)
+        up?.post(tap: .cghidEventTap)
     }
 
     // US-layout virtual key codes (Carbon kVK_*)

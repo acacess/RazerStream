@@ -9,6 +9,7 @@ public final class RazerStreamDevice: @unchecked Sendable {
     // MARK: - Public properties
 
     public let transport: SerialTransport
+    public let model: DeviceModel
 
     // MARK: - Private state
 
@@ -31,15 +32,23 @@ public final class RazerStreamDevice: @unchecked Sendable {
 
     // MARK: - Init
 
-    public init(transport: SerialTransport) {
+    public init(transport: SerialTransport, model: DeviceModel = .streamController) {
         self.transport = transport
+        self.model = model
     }
 
     /// Convenience: auto-discover and connect.
-    public static func connect() throws -> (RazerStreamDevice, AsyncStream<DeviceEvent>) {
-        let path = try SerialTransport.findDevice()
-        let transport = SerialTransport(devicePath: path)
-        let device = RazerStreamDevice(transport: transport)
+    public static func connect(model requestedModel: DeviceModel? = nil) throws -> (RazerStreamDevice, AsyncStream<DeviceEvent>) {
+        let discovered: DiscoveredDevice
+        if let requestedModel {
+            discovered = DiscoveredDevice(path: try SerialTransport.findDevice(model: requestedModel), model: requestedModel)
+        } else if let first = try SerialTransport.discoverDevices().first {
+            discovered = first
+        } else {
+            throw TransportError.deviceNotFound("No supported Razer Stream Controller found")
+        }
+        let transport = SerialTransport(devicePath: discovered.path)
+        let device = RazerStreamDevice(transport: transport, model: discovered.model)
         let stream = try device.open()
         return (device, stream)
     }
@@ -72,11 +81,16 @@ public final class RazerStreamDevice: @unchecked Sendable {
         // already switched into WS mode by a previous session, no response
         // comes — fall back to assuming WS mode after a short wait.
         DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            guard let self, !self.lock.withLock({ self.handshakeComplete }) else { return }
-            self.lock.withLock {
+            guard let self else { return }
+            // Atomically claim the handshake so we can't double-fire .connected
+            // if receive() completes it on the read thread at the same moment.
+            let shouldConnect: Bool = self.lock.withLock {
+                if self.handshakeComplete { return false }
                 self.handshakeComplete = true
                 self.handshakeBuffer = Data()
+                return true
             }
+            guard shouldConnect else { return }
             self.emit(.connected)
             try? self.send(.requestVersion)
             try? self.send(.requestSerial)
@@ -96,7 +110,7 @@ public final class RazerStreamDevice: @unchecked Sendable {
     // MARK: - Send commands
 
     public func send(_ command: DeviceCommand) throws {
-        let (cmd, payload) = command.encode()
+        let (cmd, payload) = try command.encode(for: model)
         let id = nextTxID()
 
         var message = Data(capacity: 3 + payload.count)
@@ -132,26 +146,39 @@ public final class RazerStreamDevice: @unchecked Sendable {
             print("[RX \(data.count)B] \(hex)")
         }
 
-        if !lock.withLock({ handshakeComplete }) {
+        // Handshake phase. Every read-modify-write of handshakeBuffer /
+        // handshakeComplete happens under `lock` so it can't race the 1.5s
+        // fallback in open() (which also mutates them under the lock). The
+        // lock is released before any callback that re-enters it (emit/send),
+        // so there's no re-entrant deadlock on the non-recursive NSLock.
+        enum HandshakeResult { case stillWaiting, alreadyDone, justCompleted }
+        let result: HandshakeResult = lock.withLock {
+            if handshakeComplete { return .alreadyDone }
             handshakeBuffer.append(data)
             // Wait for the COMPLETE header block — "HTTP/1.1" alone means
             // headers are still streaming in and must not hit the WS parser.
             guard let terminator = handshakeBuffer.range(of: Data("\r\n\r\n".utf8)),
                   let response = String(data: handshakeBuffer[..<terminator.lowerBound], encoding: .ascii),
                   response.contains("HTTP/1.1") else {
-                return   // still waiting for the upgrade response
+                return .stillWaiting   // still waiting for the upgrade response
             }
-            lock.withLock { handshakeComplete = true }
-            emit(.connected)
-
+            handshakeComplete = true
             // Any bytes after the header terminator are already WS frames
             data = Data(handshakeBuffer[terminator.upperBound...])
             handshakeBuffer = Data()
+            return .justCompleted
+        }
 
+        switch result {
+        case .stillWaiting:
+            return
+        case .justCompleted:
+            emit(.connected)
             try? send(.requestVersion)
             try? send(.requestSerial)
-
             if data.isEmpty { return }
+        case .alreadyDone:
+            break
         }
 
         let payloads = reassembler.feed(data)
@@ -163,6 +190,9 @@ public final class RazerStreamDevice: @unchecked Sendable {
     private func parse(_ data: Data) {
         guard data.count >= 3 else { return }
         let msgLength = Int(data[0])
+        // A msgLength < 3 would make the slice lower bound (3) exceed the
+        // upper bound and trap. A well-formed message is always >= 3 bytes.
+        guard msgLength >= 3 else { return }
         guard let cmd = Command(rawValue: data[1]) else {
             // Unknown command, ignore
             return
@@ -192,7 +222,12 @@ public final class RazerStreamDevice: @unchecked Sendable {
         guard body.count >= 2 else { return }
         let buttonID = Int(body[0])
         let pressed = body[1] == 0x00
-        emit(.buttonPress(id: buttonID, pressed: pressed))
+        if model == .streamControllerX,
+           let index = Self.streamControllerXKeyIndex(forRawButtonID: buttonID) {
+            emit(.keyPress(index: index, pressed: pressed))
+        } else {
+            emit(.buttonPress(id: buttonID, pressed: pressed))
+        }
     }
 
     private func parseKnob(_ body: Data) {
@@ -232,7 +267,7 @@ public final class RazerStreamDevice: @unchecked Sendable {
     private func sendDraw() throws {
         let id = nextTxID()
         // DRAW takes the 2-byte display ID as payload to refresh the screen
-        let message = Data([0x05, Command.draw.rawValue, id] + RazerStreamController.displayID)
+        let message = Data([0x05, Command.draw.rawValue, id] + model.displayID)
         let frame = WSFrameCodec.encode(message)
         try transport.write(frame)
     }
@@ -247,5 +282,10 @@ public final class RazerStreamDevice: @unchecked Sendable {
             txID = txID == 255 ? 1 : txID + 1
             return id
         }
+    }
+
+    public static func streamControllerXKeyIndex(forRawButtonID id: Int) -> Int? {
+        guard (0x1B...0x29).contains(id) else { return nil }
+        return id - 0x1B
     }
 }

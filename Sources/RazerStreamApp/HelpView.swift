@@ -12,7 +12,7 @@ struct HelpView: View {
                 section("Getting Started", icon: "power") {
                     step(1, "Plug in your Razer Stream Controller over USB.")
                     step(2, "Launch RazerStream; the status bar dot turns green when connected.")
-                    step(3, "The window mirrors your device: 12 tiles, 6 knobs, 8 round buttons.")
+                    step(3, "The window mirrors your device: 12 tiles plus side controls on the original, or 15 keys on the Stream Controller X.")
                     note("The old Loupedeck software must not be running; it holds the device hostage. Quit it or uninstall it.")
                 }
 
@@ -25,6 +25,7 @@ struct HelpView: View {
                 }
 
                 section("Knobs", icon: "dial.medium") {
+                    note("Knobs are available on the original Stream Controller; the Stream Controller X has keys only.")
                     bullet("Knobs live in the two side columns; K0 to K2 on the left, K3 to K5 on the right, top to bottom.")
                     bullet("Each knob has three actions: turn right, turn left, and press.")
                     bullet("A knob's label and icon draw on the screen strip next to it.")
@@ -32,6 +33,7 @@ struct HelpView: View {
                 }
 
                 section("Physical Buttons", icon: "circle.grid.2x1.fill") {
+                    note("These controls are available on the original Stream Controller only.")
                     bullet("The eight round buttons under the screen; click one in the window to assign its action.")
                     bullet("Buttons 2 through 8 have color LEDs; pick a color in the editor.")
                     bullet("Button 1's LED is the device status light; the device controls it, not us.")
@@ -55,13 +57,15 @@ struct HelpView: View {
                     labeled("Open App", "launches any application.")
                     labeled("Shell Command", "runs a zsh one-liner.")
                     labeled("AppleScript", "runs a script; volume actions use this under the hood.")
-                    labeled("Keystroke", "click the recorder, press the real keys, done.")
+                    labeled("Keystroke", "click the recorder, press the real keys, done; one chord per step (⌘⇧K), not a long typing stream.")
+                    labeled("Macro", "several actions in order, with an optional wait after each step; use this for multi-keystroke sequences (⌘C, wait, ⌘V) or open-app-then-keys. Empty steps are skipped.")
                     labeled("Media keys", "Play / Pause, Next Track, Previous Track; these control Music, Spotify, browsers, anything that answers the keyboard media keys.")
                     labeled("Volume", "up, down, and mute toggle.")
+                    labeled("Mouse scroll", "knob Rotation presets for vertical or horizontal scroll; also Scroll Up/Down/Left/Right and Mouse Click as plain actions. Fast turns scroll further. Needs Accessibility.")
                 }
 
                 section("Permissions", icon: "lock.shield") {
-                    bullet("Keystrokes and media keys need the macOS Accessibility permission.")
+                    bullet("Keystrokes, media keys, and mouse scroll/click need the macOS Accessibility permission.")
                     bullet("When it's missing, an orange chip appears in the status bar; click it to open the right Settings pane.")
                     important("After updating the app you may need to re-grant: in System Settings, Privacy and Security, Accessibility, remove RazerStream with the minus button, then re-add it from /Applications. This is a macOS rule about app signatures, not a bug.")
                 }
@@ -70,7 +74,9 @@ struct HelpView: View {
                     labeled("Device screen blank", "unplug the USB cable, wait two seconds, plug back in; the app reconnects on its own within a few seconds.")
                     labeled("No connection", "check that the old Loupedeck app is not running; it grabs the port.")
                     labeled("Volume works but keystrokes don't", "that's the Accessibility grant; see Permissions above.")
-                    labeled("Tiles look dim", "brightness is per profile; it restores on every connect.")
+                    labeled("Tiles look dim", "brightness is per profile; it restores on every connect. If Dim after inactivity is on, the panel fades after idle and wakes on the next device input.")
+                    labeled("Deck goes dead after sitting idle", "fixed in 1.5.3; live tiles were still blasting the serial port while dimmed and could hang the device. Update, or turn off Settings → Device → Dim after inactivity as a workaround.")
+                    labeled("Pack icons missing after relaunch", "fixed in 1.5.1; bundled icons are stored as stable IconPacks/… paths instead of a temporary app location. Open the app once to rewrite an old profile, or re-pick the icon.")
                 }
 
                 footer
@@ -87,7 +93,7 @@ struct HelpView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("RazerStream Help")
                 .font(.largeTitle.bold())
-            Text("A community replacement for the retired Loupedeck software; built for the Razer Stream Controller.")
+            Text("A community replacement for the retired Loupedeck software; built for the Razer Stream Controller and Stream Controller X.")
                 .foregroundStyle(.secondary)
         }
     }

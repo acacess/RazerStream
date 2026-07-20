@@ -6,7 +6,10 @@ import IOKit.serial
 // Finds the Razer Stream Controller by VID/PID and opens a serial connection
 // using IOKit + POSIX termios + DispatchIO.
 
-public final class SerialTransport {
+/// A synchronous serial transport whose mutable descriptor state is protected
+/// by `stateLock`. Reads deliberately happen outside the lock so `close()` can
+/// close the descriptor and unblock a pending POSIX `read()`.
+public final class SerialTransport: @unchecked Sendable {
 
     // MARK: - Public
 
@@ -50,17 +53,19 @@ public final class SerialTransport {
         )
     }
 
-    /// Returns all connected /dev/cu.* paths that match any Razer Stream Controller PID.
-    public static func listDevices() throws -> [String] {
-        var paths: [String] = []
-        let pids: [UInt16] = [RazerStreamController.productID, RazerStreamController.productIDX]
-
-        for pid in pids {
-            if let path = try? findDevice(vendorID: RazerStreamController.vendorID, productID: pid) {
-                paths.append(path)
+    /// Returns every supported Razer controller with its concrete model.
+    public static func discoverDevices() throws -> [DiscoveredDevice] {
+        var devices: [DiscoveredDevice] = []
+        for model in DeviceModel.allCases {
+            if let path = try? findDevice(vendorID: model.vendorID, productID: model.productID) {
+                devices.append(DiscoveredDevice(path: path, model: model))
             }
         }
-        return paths
+        return devices
+    }
+
+    public static func findDevice(model: DeviceModel) throws -> String {
+        try findDevice(vendorID: model.vendorID, productID: model.productID)
     }
 
     // MARK: - Open / Close
@@ -68,9 +73,11 @@ public final class SerialTransport {
     // Separate descriptors for read and write, mirroring the proven-working
     // shell pattern (`cat port &` + `printf > port`). A single O_RDWR fd
     // never receives data from this device's CDC interface.
+    private let stateLock = NSLock()
     private var readFD: Int32 = -1
     private var writeFD: Int32 = -1
     private var readThread: Thread?
+    private var readThreadFinished: DispatchSemaphore?
     private var keepReading = false
 
     /// Opens the serial port (separate read and write descriptors) and
@@ -87,33 +94,65 @@ public final class SerialTransport {
             Darwin.close(cfgFD)
             throw error
         }
+        // Discard anything still sitting in the kernel's serial buffers from
+        // before this session opened the port. On a warm reconnect (app
+        // relaunched, device never unplugged) stale bytes can otherwise be
+        // there waiting, and get fed straight into the handshake/frame
+        // parser as soon as reading starts, confusing it into thinking the
+        // handshake failed or a frame is malformed.
+        tcflush(cfgFD, TCIOFLUSH)
         // Assert DTR + RTS so the device knows a host is listening
         var modemBits: Int32 = TIOCM_DTR | TIOCM_RTS
         _ = ioctl(cfgFD, TIOCMBIS, &modemBits)
         Darwin.close(cfgFD)
 
-        readFD = Darwin.open(devicePath, O_RDONLY | O_NOCTTY)
-        guard readFD >= 0 else {
+        let openedReadFD = Darwin.open(devicePath, O_RDONLY | O_NOCTTY)
+        guard openedReadFD >= 0 else {
             throw TransportError.openFailed(devicePath, errno)
         }
 
-        writeFD = Darwin.open(devicePath, O_WRONLY | O_NOCTTY)
-        guard writeFD >= 0 else {
-            Darwin.close(readFD)
-            readFD = -1
+        let openedWriteFD = Darwin.open(devicePath, O_WRONLY | O_NOCTTY)
+        guard openedWriteFD >= 0 else {
+            Darwin.close(openedReadFD)
             throw TransportError.openFailed(devicePath, errno)
+        }
+
+        stateLock.withLock {
+            readFD = openedReadFD
+            writeFD = openedWriteFD
         }
     }
 
     public func close() {
-        keepReading = false
-        if readFD >= 0 {
-            Darwin.close(readFD)   // unblocks any pending read()
+        let (descriptors, thread, finished) = stateLock.withLock {
+            () -> ((read: Int32, write: Int32), Thread?, DispatchSemaphore?) in
+            keepReading = false
+            let descriptors = (readFD, writeFD)
             readFD = -1
-        }
-        if writeFD >= 0 {
-            Darwin.close(writeFD)
             writeFD = -1
+            return (descriptors, readThread, readThreadFinished)
+        }
+        if descriptors.read >= 0 {
+            Darwin.close(descriptors.read)   // unblocks any pending read()
+        }
+        if descriptors.write >= 0 {
+            Darwin.close(descriptors.write)
+        }
+
+        // Wait for the read thread to actually exit before returning, so a
+        // stale thread can't survive into the next open()/reconnect. Skip the
+        // join when close() is being called *from* the read thread itself
+        // (via onDisconnect); a thread can't wait on its own completion.
+        if let thread, let finished, Thread.current !== thread {
+            // The read thread only takes stateLock briefly (readingState);
+            // we hold no lock here, so it can finish and signal.
+            _ = finished.wait(timeout: .now() + 2)
+            stateLock.withLock {
+                if readThread === thread {
+                    readThread = nil
+                    readThreadFinished = nil
+                }
+            }
         }
     }
 
@@ -123,20 +162,26 @@ public final class SerialTransport {
     /// for each chunk of bytes. `onDisconnect` fires once if the port dies
     /// (USB unplugged, read error, or a run of EOFs). Call after `open()`.
     public func startReading(
-        handler: @escaping (Data) -> Void,
-        onDisconnect: @escaping () -> Void = {}
+        handler: @escaping @Sendable (Data) -> Void,
+        onDisconnect: @escaping @Sendable () -> Void = {}
     ) throws {
-        guard readFD >= 0 else { throw TransportError.notOpen }
+        guard stateLock.withLock({ readFD >= 0 }) else { throw TransportError.notOpen }
 
         let debug = ProcessInfo.processInfo.environment["RSTREAM_DEBUG"] != nil
-        keepReading = true
+        stateLock.withLock { keepReading = true }
+        // Signaled when the read thread exits, so close() can join it. Captured
+        // locally by the thread body so it survives the property being cleared.
+        let finished = DispatchSemaphore(value: 0)
         let thread = Thread { [weak self] in
+            defer { finished.signal() }
             var buf = [UInt8](repeating: 0, count: 4096)
-            if debug { print("[read-thread] started, fd=\(self?.readFD ?? -99)") }
+            if debug { print("[read-thread] started, fd=\(self?.readingState().fd ?? -99)") }
             var zeroReads = 0
             var disconnected = false
-            while let self = self, self.keepReading, self.readFD >= 0 {
-                let n = Darwin.read(self.readFD, &buf, buf.count)
+            while let self {
+                let state = self.readingState()
+                guard state.keepReading, state.fd >= 0 else { break }
+                let n = Darwin.read(state.fd, &buf, buf.count)
                 if n > 0 {
                     if debug { print("[read-thread] got \(n) bytes") }
                     zeroReads = 0
@@ -154,7 +199,7 @@ public final class SerialTransport {
                 } else {
                     if errno == EINTR { continue }
                     // Any real read error on a serial port means it's gone
-                    if self.keepReading {
+                    if self.readingState().keepReading {
                         if debug { print("[read-thread] read failed: errno \(errno) (\(String(cString: strerror(errno))))") }
                         disconnected = true
                     }
@@ -163,27 +208,35 @@ public final class SerialTransport {
             }
             if debug { print("[read-thread] exiting (disconnected=\(disconnected))") }
             // Only signal if we weren't asked to stop (close() sets keepReading=false)
-            if disconnected, let self, self.keepReading {
+            if disconnected, let self, self.readingState().keepReading {
                 onDisconnect()
             }
         }
         thread.name = "com.razerstream.serial-read"
         thread.qualityOfService = .userInteractive
+        stateLock.withLock {
+            readThread = thread
+            readThreadFinished = finished
+        }
         thread.start()
-        readThread = thread
     }
 
     // MARK: - Write
 
     public func write(_ data: Data) throws {
-        guard writeFD >= 0 else { throw TransportError.notOpen }
+        let fd = stateLock.withLock { writeFD }
+        guard fd >= 0 else { throw TransportError.notOpen }
         let written = data.withUnsafeBytes { ptr -> Int in
             guard let base = ptr.baseAddress else { return 0 }
-            return Darwin.write(writeFD, base, data.count)
+            return Darwin.write(fd, base, data.count)
         }
         if written < 0 {
             throw TransportError.writeFailed(errno)
         }
+    }
+
+    private func readingState() -> (keepReading: Bool, fd: Int32) {
+        stateLock.withLock { (keepReading, readFD) }
     }
 
     // MARK: - Termios configuration

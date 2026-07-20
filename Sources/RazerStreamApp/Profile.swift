@@ -1,6 +1,38 @@
 import Foundation
+import RazerStreamKit
 
 // MARK: - Actions a control can trigger
+
+/// One step in a multi-action macro. Runs `action`, then waits `delayAfterMs`
+/// before the next step (the wait after the last step is ignored). Nested
+/// `.sequence` actions are flattened at play time; the editor never offers
+/// Macro as a step type, so users cannot build trees by accident.
+struct MacroStep: Codable, Equatable, Identifiable {
+    var id: UUID
+    var action: ControlAction
+    /// Milliseconds to wait after this step before the next one. 0 means
+    /// fire the next step immediately. A small value (50 to 100) is typical
+    /// between keystrokes so the frontmost app can process each chord.
+    var delayAfterMs: UInt16
+
+    init(id: UUID = UUID(), action: ControlAction = .none, delayAfterMs: UInt16 = 100) {
+        self.id = id
+        self.action = action
+        self.delayAfterMs = delayAfterMs
+    }
+
+    // Older encodings won't have id; generate one on load so ForEach works.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        action = try c.decodeIfPresent(ControlAction.self, forKey: .action) ?? .none
+        delayAfterMs = try c.decodeIfPresent(UInt16.self, forKey: .delayAfterMs) ?? 100
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, action, delayAfterMs
+    }
+}
 
 enum ControlAction: Codable, Equatable {
     case none
@@ -17,10 +49,23 @@ enum ControlAction: Codable, Equatable {
     case volumeMute
     case brightnessUp                 // steps the device screen brightness
     case brightnessDown
+    case ledBrightnessUp              // steps the 7 configurable button LEDs
+    case ledBrightnessDown
+    case bothBrightnessUp             // steps screen and button LED brightness together
+    case bothBrightnessDown
+    case mouseScrollUp                // CGEvent scroll; needs Accessibility
+    case mouseScrollDown
+    case mouseScrollLeft
+    case mouseScrollRight
+    case mouseClick                   // left click at the current cursor position
     case gotoPage(Int)                // jump to page index
     case nextPage
     case prevPage
     case showApp                      // bring RazerStream front and center
+    /// Ordered multi-action macro: each step is any non-macro ControlAction
+    /// plus an optional delay after it. First real general "one control does
+    /// many things" path (Screen + LED Brightness was a dedicated special case).
+    case sequence([MacroStep])
 
     var displayName: String {
         switch self {
@@ -38,11 +83,29 @@ enum ControlAction: Codable, Equatable {
         case .volumeMute:           return "Mute"
         case .brightnessUp:         return "Brightness +"
         case .brightnessDown:       return "Brightness −"
+        case .ledBrightnessUp:      return "Button LED Brightness +"
+        case .ledBrightnessDown:    return "Button LED Brightness −"
+        case .bothBrightnessUp:     return "Brightness (Screen + LEDs) +"
+        case .bothBrightnessDown:   return "Brightness (Screen + LEDs) −"
+        case .mouseScrollUp:        return "Scroll Up"
+        case .mouseScrollDown:      return "Scroll Down"
+        case .mouseScrollLeft:      return "Scroll Left"
+        case .mouseScrollRight:     return "Scroll Right"
+        case .mouseClick:           return "Mouse Click"
         case .gotoPage(let p):      return "Go to page \(p + 1)"
         case .nextPage:             return "Next page"
         case .prevPage:             return "Previous page"
         case .showApp:              return "Show RazerStream"
+        case .sequence(let steps):
+            let n = steps.count
+            return n == 1 ? "Macro (1 step)" : "Macro (\(n) steps)"
         }
+    }
+
+    /// True when this is a multi-step macro (possibly empty).
+    var isSequence: Bool {
+        if case .sequence = self { return true }
+        return false
     }
 }
 
@@ -63,11 +126,15 @@ enum ControlMode: Codable, Equatable {
 enum LiveContent: Codable, Equatable {
     case none
     case clock
+    case systemMeter
+    case diskSpace     // free space on a chosen volume; see *.diskSpaceVolume
 
     var displayName: String {
         switch self {
-        case .none:  return "None"
-        case .clock: return "Clock"
+        case .none:        return "None"
+        case .clock:       return "Clock"
+        case .systemMeter: return "CPU / RAM"
+        case .diskSpace:   return "Disk Space"
         }
     }
 }
@@ -82,13 +149,14 @@ struct TileConfig: Codable, Equatable {
     var imagePath: String? = nil      // custom image file (overrides symbol)
     var iconTint: Bool = false        // tint the image white; for mono pack SVGs
     var liveContent: LiveContent = .none   // self-updating content; overrides label/icon
+    var diskSpaceVolume: String = "/"      // which mounted volume, when liveContent == .diskSpace
     var action: ControlAction = .none
     var releaseAction: ControlAction = .none   // toggle-off / momentary-release
     var mode: ControlMode = .tap
 
     init(label: String = "", colorHex: String = "333333", sfSymbol: String? = nil,
          altSymbol: String? = nil, imagePath: String? = nil, iconTint: Bool = false,
-         liveContent: LiveContent = .none,
+         liveContent: LiveContent = .none, diskSpaceVolume: String = "/",
          action: ControlAction = .none, releaseAction: ControlAction = .none,
          mode: ControlMode = .tap) {
         self.label = label
@@ -98,6 +166,7 @@ struct TileConfig: Codable, Equatable {
         self.imagePath = imagePath
         self.iconTint = iconTint
         self.liveContent = liveContent
+        self.diskSpaceVolume = diskSpaceVolume
         self.action = action
         self.releaseAction = releaseAction
         self.mode = mode
@@ -113,6 +182,7 @@ struct TileConfig: Codable, Equatable {
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath)
         iconTint = try c.decodeIfPresent(Bool.self, forKey: .iconTint) ?? false
         liveContent = try c.decodeIfPresent(LiveContent.self, forKey: .liveContent) ?? .none
+        diskSpaceVolume = try c.decodeIfPresent(String.self, forKey: .diskSpaceVolume) ?? "/"
         action = try c.decodeIfPresent(ControlAction.self, forKey: .action) ?? .none
         releaseAction = try c.decodeIfPresent(ControlAction.self, forKey: .releaseAction) ?? .none
         mode = try c.decodeIfPresent(ControlMode.self, forKey: .mode) ?? .tap
@@ -125,12 +195,13 @@ struct KnobConfig: Codable, Equatable {
     var imagePath: String? = nil      // custom image file (overrides symbol)
     var iconTint: Bool = false        // tint the image white; for mono pack SVGs
     var liveContent: LiveContent = .none   // self-updating content; overrides label/icon
+    var diskSpaceVolume: String = "/"      // which mounted volume, when liveContent == .diskSpace
     var clockwise: ControlAction = .none
     var counterClockwise: ControlAction = .none
     var press: ControlAction = .none
 
     init(label: String = "", sfSymbol: String? = nil, imagePath: String? = nil,
-         iconTint: Bool = false, liveContent: LiveContent = .none,
+         iconTint: Bool = false, liveContent: LiveContent = .none, diskSpaceVolume: String = "/",
          clockwise: ControlAction = .none, counterClockwise: ControlAction = .none,
          press: ControlAction = .none) {
         self.label = label
@@ -138,6 +209,7 @@ struct KnobConfig: Codable, Equatable {
         self.imagePath = imagePath
         self.iconTint = iconTint
         self.liveContent = liveContent
+        self.diskSpaceVolume = diskSpaceVolume
         self.clockwise = clockwise
         self.counterClockwise = counterClockwise
         self.press = press
@@ -151,6 +223,7 @@ struct KnobConfig: Codable, Equatable {
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath)
         iconTint = try c.decodeIfPresent(Bool.self, forKey: .iconTint) ?? false
         liveContent = try c.decodeIfPresent(LiveContent.self, forKey: .liveContent) ?? .none
+        diskSpaceVolume = try c.decodeIfPresent(String.self, forKey: .diskSpaceVolume) ?? "/"
         clockwise = try c.decodeIfPresent(ControlAction.self, forKey: .clockwise) ?? .none
         counterClockwise = try c.decodeIfPresent(ControlAction.self, forKey: .counterClockwise) ?? .none
         press = try c.decodeIfPresent(ControlAction.self, forKey: .press) ?? .none
@@ -188,6 +261,23 @@ struct Page: Codable, Equatable, Identifiable {
     var tiles: [TileConfig] = Array(repeating: TileConfig(), count: 12)
     var knobs: [KnobConfig] = Array(repeating: KnobConfig(), count: 6)
     var buttons: [ButtonConfig] = Array(repeating: ButtonConfig(), count: 8)
+
+    init(id: UUID = UUID(), name: String = "Page", model: DeviceModel = .streamController) {
+        self.id = id
+        self.name = name
+        self.tiles = Array(repeating: TileConfig(), count: model.keyCount)
+        self.knobs = Array(repeating: KnobConfig(), count: model.knobCount)
+        self.buttons = Array(repeating: ButtonConfig(), count: model.physicalButtonCount)
+    }
+
+    mutating func normalize(for model: DeviceModel) {
+        tiles = Array(tiles.prefix(model.keyCount))
+            + Array(repeating: TileConfig(), count: max(0, model.keyCount - tiles.count))
+        knobs = Array(knobs.prefix(model.knobCount))
+            + Array(repeating: KnobConfig(), count: max(0, model.knobCount - knobs.count))
+        buttons = Array(buttons.prefix(model.physicalButtonCount))
+            + Array(repeating: ButtonConfig(), count: max(0, model.physicalButtonCount - buttons.count))
+    }
 }
 
 // MARK: - Profile: a set of pages + device settings
@@ -197,6 +287,8 @@ struct Profile: Codable, Equatable, Identifiable {
     var name: String = "Default"
     var pages: [Page] = [Page(name: "Page 1")]
     var brightness: UInt8 = 8
+    var deviceModel: DeviceModel = .streamController
+    var ledBrightness: UInt8 = 10   // 0...10, matching screen brightness's convention; the 7 configurable button LEDs are scaled by this fraction of their configured color
 
     // App-switching: which page to show automatically when a given app
     // becomes frontmost. Keyed by bundle identifier rather than app name,
@@ -214,19 +306,24 @@ struct Profile: Codable, Equatable, Identifiable {
     var globalKnobs: [KnobConfig] = Array(repeating: KnobConfig(), count: 6)
     var knobIsGlobal: [Bool] = Array(repeating: false, count: 6)
 
-    init(id: UUID = UUID(), name: String = "Default", pages: [Page] = [Page(name: "Page 1")],
-         brightness: UInt8 = 8, appSwitchingEnabled: Bool = false,
+    init(id: UUID = UUID(), name: String = "Default", pages: [Page]? = nil,
+         brightness: UInt8 = 8, ledBrightness: UInt8 = 10,
+         deviceModel: DeviceModel = .streamController,
+         appSwitchingEnabled: Bool = false,
          appPageMappings: [String: String] = [:],
-         globalKnobs: [KnobConfig] = Array(repeating: KnobConfig(), count: 6),
-         knobIsGlobal: [Bool] = Array(repeating: false, count: 6)) {
+         globalKnobs: [KnobConfig]? = nil,
+         knobIsGlobal: [Bool]? = nil) {
         self.id = id
         self.name = name
-        self.pages = pages
+        self.deviceModel = deviceModel
+        self.pages = pages ?? [Page(name: "Page 1", model: deviceModel)]
         self.brightness = brightness
+        self.ledBrightness = ledBrightness
         self.appSwitchingEnabled = appSwitchingEnabled
         self.appPageMappings = appPageMappings
-        self.globalKnobs = globalKnobs
-        self.knobIsGlobal = knobIsGlobal
+        self.globalKnobs = globalKnobs ?? Array(repeating: KnobConfig(), count: deviceModel.knobCount)
+        self.knobIsGlobal = knobIsGlobal ?? Array(repeating: false, count: deviceModel.knobCount)
+        normalizeLayout()
     }
 
     // Tolerant decoding so profiles saved before this feature keep loading;
@@ -236,14 +333,26 @@ struct Profile: Codable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Default"
-        pages = try c.decodeIfPresent([Page].self, forKey: .pages) ?? [Page(name: "Page 1")]
+        deviceModel = try c.decodeIfPresent(DeviceModel.self, forKey: .deviceModel) ?? .streamController
+        pages = try c.decodeIfPresent([Page].self, forKey: .pages) ?? [Page(name: "Page 1", model: deviceModel)]
         brightness = try c.decodeIfPresent(UInt8.self, forKey: .brightness) ?? 8
+        ledBrightness = try c.decodeIfPresent(UInt8.self, forKey: .ledBrightness) ?? 10
         appSwitchingEnabled = try c.decodeIfPresent(Bool.self, forKey: .appSwitchingEnabled) ?? false
         appPageMappings = try c.decodeIfPresent([String: String].self, forKey: .appPageMappings) ?? [:]
         globalKnobs = try c.decodeIfPresent([KnobConfig].self, forKey: .globalKnobs)
-            ?? Array(repeating: KnobConfig(), count: 6)
+            ?? Array(repeating: KnobConfig(), count: deviceModel.knobCount)
         knobIsGlobal = try c.decodeIfPresent([Bool].self, forKey: .knobIsGlobal)
-            ?? Array(repeating: false, count: 6)
+            ?? Array(repeating: false, count: deviceModel.knobCount)
+        normalizeLayout()
+    }
+
+    mutating func normalizeLayout() {
+        if pages.isEmpty { pages = [Page(name: "Page 1", model: deviceModel)] }
+        for i in pages.indices { pages[i].normalize(for: deviceModel) }
+        globalKnobs = Array(globalKnobs.prefix(deviceModel.knobCount))
+            + Array(repeating: KnobConfig(), count: max(0, deviceModel.knobCount - globalKnobs.count))
+        knobIsGlobal = Array(knobIsGlobal.prefix(deviceModel.knobCount))
+            + Array(repeating: false, count: max(0, deviceModel.knobCount - knobIsGlobal.count))
     }
 }
 
@@ -253,6 +362,8 @@ final class ProfileStore: ObservableObject {
     @Published var profiles: [Profile] = []
     @Published var activeProfileID: UUID?
     @Published var currentPageIndex: Int = 0
+    private var lastActiveProfileIDs: [String: UUID] = [:]
+    private let overrideStoreURL: URL?
 
     var activeProfile: Profile {
         profiles.first(where: { $0.id == activeProfileID }) ?? profiles.first ?? Profile()
@@ -356,13 +467,18 @@ final class ProfileStore: ObservableObject {
     }
 
     private var storeURL: URL {
+        if let overrideStoreURL { return overrideStoreURL }
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("RazerStream", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("profiles.json")
     }
 
-    init() {
+    init(storeURL: URL? = nil) {
+        overrideStoreURL = storeURL
+        if let storeURL {
+            try? FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
         load()
         if profiles.isEmpty {
             profiles = [Self.starterProfile()]
@@ -370,10 +486,13 @@ final class ProfileStore: ObservableObject {
             save()
         }
         if activeProfileID == nil { activeProfileID = profiles.first?.id }
+        if let activeProfileID, let profile = profiles.first(where: { $0.id == activeProfileID }) {
+            lastActiveProfileIDs[profile.deviceModel.rawValue] = activeProfileID
+        }
     }
 
-    static func starterProfile() -> Profile {
-        var page = Page(name: "Page 1")
+    static func starterProfile(model: DeviceModel = .streamController) -> Profile {
+        var page = Page(name: "Page 1", model: model)
         let starterColors = ["8E3B46", "B36A2E", "8F8A2B", "3E7C4F",
                              "2E7C8F", "31518F", "6C3E8F", "8F2E6E",
                              "4A4E69", "22577A", "38A3A5", "57CC99"]
@@ -381,7 +500,7 @@ final class ProfileStore: ObservableObject {
             page.tiles[i].label = "\(i)"
             page.tiles[i].colorHex = starterColors[i % starterColors.count]
         }
-        var profile = Profile()
+        var profile = Profile(deviceModel: model)
         profile.pages = [page]
         return profile
     }
@@ -394,7 +513,7 @@ final class ProfileStore: ObservableObject {
         // Migrate v0 format (flat tiles/knobs/buttons on Profile → single page)
         if let old = try? JSONDecoder().decode(OldSavedState.self, from: data) {
             profiles = old.profiles.map { op in
-                var page = Page(name: "Page 1")
+                var page = Page(name: "Page 1", model: .streamController)
                 page.tiles = op.tiles
                 var profile = Profile()
                 profile.id = op.id
@@ -433,11 +552,50 @@ final class ProfileStore: ObservableObject {
         guard let decoded = try? JSONDecoder().decode(SavedState.self, from: data) else { return false }
         profiles = decoded.profiles
         activeProfileID = decoded.activeProfileID
+        lastActiveProfileIDs = decoded.lastActiveProfileIDs
+        // Rewrite dead absolute paths into bundled IconPacks (App Translocation
+        // and app-move survivors). Returns true when anything changed so the
+        // caller can persist the repaired profile.
+        if stabilizeAllIconPaths() {
+            save()
+        }
         return true
     }
 
+    /// Walks every tile/knob imagePath and rewrites bundled-pack absolute
+    /// paths to the stable `IconPacks/<pack>/<file>` form. Fixes profiles
+    /// that lost pack icons on every relaunch because they pointed at a
+    /// one-shot App Translocation directory.
+    @discardableResult
+    func stabilizeAllIconPaths() -> Bool {
+        var changed = false
+        func fix(_ path: inout String?) {
+            guard let p = path else { return }
+            let stable = IconPath.stabilize(p)
+            if stable != p {
+                path = stable
+                changed = true
+            }
+        }
+        for pIdx in profiles.indices {
+            for pageIdx in profiles[pIdx].pages.indices {
+                for tIdx in profiles[pIdx].pages[pageIdx].tiles.indices {
+                    fix(&profiles[pIdx].pages[pageIdx].tiles[tIdx].imagePath)
+                }
+                for kIdx in profiles[pIdx].pages[pageIdx].knobs.indices {
+                    fix(&profiles[pIdx].pages[pageIdx].knobs[kIdx].imagePath)
+                }
+            }
+            for kIdx in profiles[pIdx].globalKnobs.indices {
+                fix(&profiles[pIdx].globalKnobs[kIdx].imagePath)
+            }
+        }
+        return changed
+    }
+
     func save() {
-        let state = SavedState(profiles: profiles, activeProfileID: activeProfileID)
+        let state = SavedState(profiles: profiles, activeProfileID: activeProfileID,
+                               lastActiveProfileIDs: lastActiveProfileIDs)
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: storeURL, options: .atomic)
         snapshotVersion(data)
@@ -446,6 +604,25 @@ final class ProfileStore: ObservableObject {
     func updateActive(_ mutate: (inout Profile) -> Void) {
         guard let idx = profiles.firstIndex(where: { $0.id == activeProfileID }) else { return }
         mutate(&profiles[idx])
+        profiles[idx].normalizeLayout()
+        save()
+    }
+
+    func activateProfile(for model: DeviceModel) {
+        let remembered = lastActiveProfileIDs[model.rawValue]
+        let matching = profiles.first { $0.id == remembered && $0.deviceModel == model }
+            ?? profiles.first { $0.deviceModel == model }
+        let profile: Profile
+        if let matching {
+            profile = matching
+        } else {
+            let created = Self.starterProfile(model: model)
+            profiles.append(created)
+            profile = created
+        }
+        activeProfileID = profile.id
+        lastActiveProfileIDs[model.rawValue] = profile.id
+        currentPageIndex = 0
         save()
     }
 
@@ -466,7 +643,7 @@ final class ProfileStore: ObservableObject {
     }
 
     func addPage() {
-        updateActive { $0.pages.append(Page(name: "Page \($0.pages.count + 1)")) }
+        updateActive { $0.pages.append(Page(name: "Page \($0.pages.count + 1)", model: $0.deviceModel)) }
         currentPageIndex = activeProfile.pages.count - 1
     }
 
@@ -543,6 +720,11 @@ final class ProfileStore: ObservableObject {
     // checkpoint (the equivalent of File > Duplicate).
 
     private var versionsDir: URL {
+        if let overrideStoreURL {
+            let dir = overrideStoreURL.deletingLastPathComponent().appendingPathComponent("Versions", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("RazerStream", isDirectory: true)
             .appendingPathComponent("Versions", isDirectory: true)
@@ -612,6 +794,7 @@ final class ProfileStore: ObservableObject {
         else { return }
         profiles = decoded.profiles
         activeProfileID = decoded.activeProfileID
+        lastActiveProfileIDs = decoded.lastActiveProfileIDs
         currentPageIndex = 0
         save()
     }
@@ -648,6 +831,7 @@ final class ProfileStore: ObservableObject {
         }
         profiles.append(profile)
         activeProfileID = profile.id
+        lastActiveProfileIDs[profile.deviceModel.rawValue] = profile.id
         currentPageIndex = 0
         save()
         return true
@@ -682,6 +866,7 @@ final class ProfileStore: ObservableObject {
     private struct SavedState: Codable {
         var profiles: [Profile]
         var activeProfileID: UUID?
+        var lastActiveProfileIDs: [String: UUID] = [:]
     }
 
     // v0 shape, for migration

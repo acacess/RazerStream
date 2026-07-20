@@ -4,6 +4,57 @@ import Foundation
 
 // MARK: - Device Identity
 
+public struct DeviceCapabilities: OptionSet, Sendable, Codable {
+    public let rawValue: UInt8
+
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+    public static let touch = DeviceCapabilities(rawValue: 1 << 0)
+    public static let knobs = DeviceCapabilities(rawValue: 1 << 1)
+    public static let buttonLEDs = DeviceCapabilities(rawValue: 1 << 2)
+    public static let haptics = DeviceCapabilities(rawValue: 1 << 3)
+}
+
+public enum DeviceModel: String, CaseIterable, Codable, Sendable {
+    case streamController
+    case streamControllerX
+
+    public var vendorID: UInt16 { RazerStreamController.vendorID }
+    public var productID: UInt16 {
+        switch self {
+        case .streamController: RazerStreamController.productID
+        case .streamControllerX: RazerStreamController.productIDX
+        }
+    }
+    // Original-controller geometry is sourced from the RazerStreamController
+    // constants (single source of truth); only the streamControllerX-specific
+    // values are literals here.
+    public var centerXOffset: Int { self == .streamControllerX ? 0 : RazerStreamController.centerXOffset }
+    public var keySize: Int { self == .streamControllerX ? 96 : RazerStreamController.buttonSize }
+    public var keyColumns: Int { self == .streamControllerX ? 5 : RazerStreamController.buttonColumns }
+    public var keyRows: Int { RazerStreamController.buttonRows }
+    public var keyCount: Int { keyColumns * keyRows }
+    public var knobCount: Int { self == .streamControllerX ? 0 : RazerStreamController.knobCount }
+    public var physicalButtonCount: Int { self == .streamControllerX ? 0 : 8 }
+    public var displayID: [UInt8] { RazerStreamController.displayID }
+    public var capabilities: DeviceCapabilities {
+        switch self {
+        case .streamController: [.touch, .knobs, .buttonLEDs, .haptics]
+        case .streamControllerX: []
+        }
+    }
+}
+
+public struct DiscoveredDevice: Sendable, Equatable {
+    public let path: String
+    public let model: DeviceModel
+
+    public init(path: String, model: DeviceModel) {
+        self.path = path
+        self.model = model
+    }
+}
+
 public enum RazerStreamController {
     public static let vendorID: UInt16 = 0x1532
     public static let productID: UInt16 = 0x0D06      // original (8 btns + touch + 6 knobs)
